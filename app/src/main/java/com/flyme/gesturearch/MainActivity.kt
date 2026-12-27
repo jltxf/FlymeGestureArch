@@ -316,14 +316,19 @@ class MainActivity : Activity() {
             "基准半径 ${geo.radius.roundToInt()}px（比例 ${s.arcRadiusRatio.toString().take(7)}）· " +
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
             if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
-        base.addView(primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
-            Toast.makeText(this, "请从屏幕左下/右下角唤出 Flyme 原生手势，保持六个按钮不动", Toast.LENGTH_LONG).show()
-            ArcCalibrator.start { result ->
-                Toast.makeText(this, if (result.ok) "拱形已微调并按新位置重绘" else "校准未完成，已保留当前参数",
-                    Toast.LENGTH_LONG).show()
-                handler.post { if (!isFinishing && !isDestroyed) switchTab(1) }
+        base.addView(row(this,
+            primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
+                ArcCalibrator.start { result ->
+                    Toast.makeText(this, if (result.ok) "拱形已微调并按新位置重绘" else "校准未完成，已保留当前参数",
+                        Toast.LENGTH_LONG).show()
+                    handler.post { if (!isFinishing && !isDestroyed) switchTab(1) }
+                }
+            },
+            primaryButton(this, "停止校准") {
+                ArcCalibrator.cancel()
+                Toast.makeText(this, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
             }
-        })
+        ))
         base.addView(checkBox(this, "启用手势增强", s.enabled) { s.enabled = it; SettingsStore.save() })
         base.addView(seekRow(this, "按钮数量", s.buttonCount, 1, 8, " 个") {
             s.buttonCount = it; SettingsStore.save()

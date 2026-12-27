@@ -20,6 +20,7 @@ class FlymeGestureAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         GestureCoordinator.registerService(this)
+        ArcCalibrator.registerService(this)
         EventHub.log("无障碍", "INFO", "无障碍回退通道已连接（手势判定仍由日志负责）")
     }
 

@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -32,19 +33,34 @@ object ArcCalibrator {
     @Volatile private var lastAttemptMs = 0L
     @Volatile private var lastDiagMs = 0L
     @Volatile private var running = false
+    @Volatile private var attemptCount = 0
+    @Volatile private var lastStatus = "尚未开启校准"
     private var callback: ((Result) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
 
     val isPending: Boolean get() = armed
+    val statusText: String get() = lastStatus
+
+    /** 无障碍服务连接时登记实例，确保采样始终能直接读取窗口树 */
+    fun registerService(service: AccessibilityService?) {
+        currentService = service
+        if (service != null) {
+            EventHub.log("校准", "DEBUG", "无障碍服务已登记，校准可直接读取窗口节点")
+        }
+    }
 
     /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别六个按钮 */
     fun start(onResult: ((Result) -> Unit)? = null) {
         mainHandler.post {
             armed = true
             lastAttemptMs = 0L
+            attemptCount = 0
             callback = onResult
+            lastStatus = "校准中：请唤出 Flyme 原生手势，保持六个按钮不动"
             EventHub.log("校准", "INFO",
                 "已进入持续校准模式（不会超时）：请从屏幕左下/右下角唤出 Flyme 原生手势，保持六个按钮不动")
+            CalibrationBanner.show("拱形校准中：请唤出 Flyme 原生手势，保持六个按钮不动")
+            Toast.makeText(App.appContext, "拱形自动校准已开始：请唤出 Flyme 原生手势", Toast.LENGTH_LONG).show()
             EventHub.emit(calibrationEvent(true, 0))
         }
     }
@@ -53,23 +69,26 @@ object ArcCalibrator {
         mainHandler.post {
             armed = false
             callback = null
+            lastStatus = "已结束校准"
+            CalibrationBanner.hide()
+            EventHub.emit(calibrationEvent(false, 0))
         }
     }
 
-    /** GestureCoordinator 收到显示广播时调用：面板绘制有多个阶段，分三次采样 */
+    /** GestureCoordinator 收到显示广播时调用：原生面板比广播晚约 1.1 秒生效，多阶段采样 */
     fun onPanelShown() {
         if (!armed) return
-        for (delay in longArrayOf(220L, 650L, 1_250L)) {
+        for (delay in longArrayOf(220L, 650L, 1_250L, 1_700L, 2_200L)) {
             mainHandler.postDelayed({ attemptAsync(currentService) }, delay)
         }
     }
 
-    /** 无障碍服务收到系统 UI 窗口事件时调用（仅提供节点来源，不改变手势判定） */
+    /** 无障碍服务收到窗口事件时调用（仅提供节点来源，不改变手势判定） */
     fun onAccessibilityEvent(service: AccessibilityService, event: AccessibilityEvent?) {
         currentService = service
         if (!armed || event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (!pkg.contains("systemuitools") && !pkg.contains("systemui")) return
+        if (pkg == App.appContext.packageName) return
         attemptAsync(service)
     }
 
@@ -98,6 +117,7 @@ object ArcCalibrator {
         if (screenW <= 0 || screenH <= 0) return
         val density = App.appContext.resources.displayMetrics.density
 
+        attemptCount++
         val a11yNodes = service?.let { collectAccessibilityNodes(it) }.orEmpty()
         val shellNodes = collectUiautomatorNodes()
         val nodes = when {
@@ -110,19 +130,32 @@ object ArcCalibrator {
         val points = pickArcPoints(candidates, screenW, screenH, density)
         val sample = points.take(8).joinToString(" ") { "(${it.x.roundToInt()},${it.y.roundToInt()})" }
         val now = System.currentTimeMillis()
+        val diag = "$source 窗口节点 ${nodes.size} 个，按钮候选 ${candidates.size} 个，拱形点 ${points.size} 个（左侧坐标）：$sample"
         if (now - lastDiagMs > 4_000L) {
             lastDiagMs = now
-            EventHub.log("校准", "DEBUG",
-                "$source 窗口节点 ${nodes.size} 个，按钮候选 ${candidates.size} 个，拱形点 ${points.size} 个（左侧坐标）：$sample")
+            EventHub.log("校准", "DEBUG", diag)
             if (candidates.isNotEmpty()) {
                 EventHub.log("校准/节点", "DEBUG", describeNodes(candidates.take(14)))
             }
+        }
+        // 屏幕常驻提示：让用户离开 App 后也能看到校准是否在进行、卡在哪一步
+        if (armed) {
+            lastStatus = when {
+                nodes.isEmpty() -> "校准中 · 第${attemptCount}次：$source 未读到窗口节点（无障碍${a11yNodes.size}/Shell${shellNodes.size}）"
+                points.size < 4 -> "校准中 · 第${attemptCount}次：$source 节点${nodes.size}，按钮候选${candidates.size}，拱形点${points.size}（不足4个）"
+                else -> "校准中 · 第${attemptCount}次：$source 取到${points.size}个拱形点，正在拟合圆弧…"
+            }
+            CalibrationBanner.show(lastStatus)
         }
         if (points.size < 4) return
 
         val fit = ArcLayout.fitFromDetectedPoints(points, GestureSide.LEFT, screenW, screenH)
             ?: run {
                 EventHub.log("校准", "WARN", "候选点不满足圆弧几何约束（${points.size} 个：$sample），等待下一次手势")
+                if (armed) {
+                    lastStatus = "校准中 · 第${attemptCount}次：${points.size}个点不满足圆弧约束，继续等待下一次手势"
+                    CalibrationBanner.show(lastStatus)
+                }
                 return
             }
         val s = SettingsStore.get()
@@ -150,6 +183,9 @@ object ArcCalibrator {
             "最大偏差 ${fit.maxResidualPx.roundToInt()}px"
         EventHub.log("校准", "INFO", msg)
         armed = false
+        lastStatus = msg
+        CalibrationBanner.show("✓ 校准成功：${fit.pointCount}点 · 半径 ${fit.geometry.radius.roundToInt()}px · 最大偏差 ${fit.maxResidualPx.roundToInt()}px",
+            success = true, autoHideMs = 4_000L)
         val result = Result(true, msg, fit.pointCount)
         mainHandler.post {
             callback?.invoke(result)
@@ -298,9 +334,10 @@ object ArcCalibrator {
             }
             if (cluster.size > bestCluster.size) bestCluster = ArrayList(cluster)
         }
-        val pool = if (bestCluster.size >= 4) bestCluster else mirrored
-        // 按 Tasker 六点标定弧的物理位置排序，优先保留靠近拱形的点
-        val sorted = pool.sortedBy { abs(it.center.x - screenW * 0.28f) + abs(it.center.y - screenH * 0.77f) * 0.5f }
-        return sorted.take(8).map { it.center }.sortedBy { it.y }
+        val pool = if (bestCluster.size in 4..14) bestCluster else mirrored
+        val lower = pool.filter { it.center.y >= screenH * 0.55f }
+        val selected = if (lower.size >= 4) lower else pool
+        // 不再按固定中心距离截断端点，全部交由圆拟合的离群点剔除处理
+        return selected.map { it.center }.sortedBy { it.y }
     }
 }

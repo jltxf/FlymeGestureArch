@@ -75,7 +75,7 @@ object OverlayController {
     }
 
     /** 返回当前可用的窗口宿主；悬浮窗权限优先，未授予时回退无障碍通道 */
-    private fun resolveHostSimple(): Triple<Context, WindowManager, Int>? {
+    internal fun resolveHostSimple(): Triple<Context, WindowManager, Int>? {
         val mode = SettingsStore.get().overlayMode
         val appCtx = App.appContext
         if (mode == "ALERT_WINDOW" && Settings.canDrawOverlays(appCtx)) {

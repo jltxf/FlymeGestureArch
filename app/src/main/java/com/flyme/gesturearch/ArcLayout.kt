@@ -259,13 +259,13 @@ object ArcLayout {
         val a0 = angles.minOrNull() ?: return null
         val a1 = angles.maxOrNull() ?: return null
         val span = a1 - a0
-        if (span < 20f || span > 160f) return null
+        if (span < 15f || span > 170f) return null
         val maxResidual = pts.maxOf { p ->
             val dx = (p.x - cx).toDouble(); val dy = (p.y - cy).toDouble()
             val d = sqrt(dx * dx + dy * dy)
             kotlin.math.abs(d - radius).toFloat()
         }
-        if (maxResidual > radius * 0.12f) return null
+        if (maxResidual > radius * 0.18f) return null
         return CalibrationResult(ArcGeometry(cx, cy, radius, a0, a1), pts.size, maxResidual)
     }
 

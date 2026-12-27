@@ -223,6 +223,9 @@ object Onboarding {
                 else -> "○ 未开启（推荐，可跳过）"
             })
         steps.getOrNull(3)?.extra?.visibility = if (a11yOk) View.GONE else View.VISIBLE
+        if (ArcCalibrator.isPending && !calibrationOk) {
+            calibrationMessage = "校准中｜${ArcCalibrator.statusText}"
+        }
         val step5Ok = calibrationOk
         updateStep(steps.getOrNull(4), step5Ok, calibrationMessage)
         steps.getOrNull(4)?.action?.text =
