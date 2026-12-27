@@ -247,7 +247,8 @@ object GestureCoordinator {
     fun previewSide(target: GestureSide) {
         val settings = SettingsStore.get()
         val actions = settings.buttonsFor(target, foregroundPackage)
-        OverlayController.show(App.appContext, target, actions, null)
+        OverlayController.show(App.appContext, target, actions, null, preview = true)
+        EventHub.log("手势", "INFO", "预览${target.display}轮盘：只显示已添加图标，不绘制＋号")
         shownAtMs = System.currentTimeMillis()
     }
 

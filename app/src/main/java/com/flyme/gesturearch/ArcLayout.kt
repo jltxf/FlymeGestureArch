@@ -83,7 +83,8 @@ object ArcLayout {
         screenH: Int,
         density: Float,
         innerCount: Int,
-        outerCount: Int
+        outerCount: Int,
+        includePlus: Boolean = true
     ): List<Slot> {
         val diameter = settings.buttonDiameterDp * density
         val gap = settings.outerGapDp * density
@@ -101,13 +102,13 @@ object ArcLayout {
         // ① 区域3：内弧（原生弧靠圆心一侧），最多 3 个
         val innerMax = settings.innerMaxCount.coerceIn(1, 6)
         val innerVisible = innerCount.coerceIn(0, innerMax)
-        val innerSlots = innerVisible + if (innerVisible < innerMax) 1 else 0
+        val innerSlots = innerVisible + if (includePlus && innerVisible < innerMax) 1 else 0
         for (i in 0 until innerSlots) {
             val t = if (innerSlots == 1) 0.5f else i.toFloat() / (innerSlots - 1)
             val angle = geo.startAngle + innerSpan * t
             val center = polarToScreen(geo.cx, geo.cy, innerRadius, angle, side, screenW, screenH, half, margin)
                 ?: continue
-            result.add(Slot(center, ArcZone.INNER, 0, i == innerVisible, i))
+            result.add(Slot(center, ArcZone.INNER, 0, includePlus && i == innerVisible, i))
         }
 
         // ② 区域1：外弧（原生弧远离圆心一侧），GestureEVO Ring 动态容量 + 最多 4 环
@@ -133,10 +134,10 @@ object ArcLayout {
             ringRadius += step
         }
         val outerVisible = outerCount.coerceIn(0, safe.size)
-        val outerSlots = outerVisible + if (outerVisible < safe.size) 1 else 0
+        val outerSlots = outerVisible + if (includePlus && outerVisible < safe.size) 1 else 0
         for (i in 0 until minOf(outerSlots, safe.size)) {
             val s = safe[i]
-            result.add(Slot(s.center, ArcZone.OUTER, s.ringIndex, i == outerVisible, i))
+            result.add(Slot(s.center, ArcZone.OUTER, s.ringIndex, includePlus && i == outerVisible, i))
         }
         return result
     }

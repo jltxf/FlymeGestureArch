@@ -4,9 +4,11 @@ import android.app.AlertDialog
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -98,7 +100,10 @@ object ActionSetupPages {
 
     /** 区域管理页：列出当前区域的图标，支持编辑/删除/排序/新增 */
     fun openZoneManager(activity: MainActivity, side: GestureSide, zone: ArcZone) {
-        val (scroll, box) = page(activity, "编辑轮盘组 · ${zone.display}")
+        val (scroll, box) = page(activity, "编辑轮盘内容 · ${zone.display}")
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener {
+            WheelManagerPages.openContent(activity)
+        }
         val settings = SettingsStore.get()
         val list = settings.buttonsFor(side, zone)
         val caps = ArcLayout.outerRingCapacities(
@@ -213,16 +218,41 @@ object ActionSetupPages {
         val draft = existing ?: (list.getOrNull(index)?.copyAction() ?: QuickAction())
 
         val (scroll, box) = page(activity, "动作设置")
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener {
+            openZoneManager(activity, side, zone)
+        }
         box.addView(hint(activity, "轮盘组（左右同套） · ${zone.display} · ${if (create) "新增图标" else "编辑第 ${index + 1} 个图标"}"))
+        fun rebuild() { openActionSetup(activity, side, zone, index, create, draft) }
 
-        // 更换动作图标
+        // 更换动作图标：选中应用后这里直接显示真实 APP 图标（对齐 GestureEVO 的 RoundImageTextView）
         val iconCard = tile(activity, "更换动作图标")
-        val iconPreview = TextView(activity).apply {
-            text = draft.icon.ifBlank { "✦" }; textSize = 34f; setTextColor(ACCENT)
-            setPadding(dp(activity, 12f), dp(activity, 6f), dp(activity, 12f), dp(activity, 6f))
+        val iconSize = dp(activity, 76f)
+        val iconPreview = android.widget.FrameLayout(activity).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(252, 246, 243))
+                setStroke(1, Color.rgb(220, 190, 184))
+            }
+            layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+            }
+            val appIcon = if (draft.iconPackage.isNotBlank()) runCatching {
+                activity.packageManager.getApplicationIcon(draft.iconPackage)
+            }.getOrNull() else null
+            addView(if (appIcon != null) ImageView(activity).apply {
+                setImageDrawable(appIcon)
+                setPadding(dp(activity, 12f), dp(activity, 12f), dp(activity, 12f), dp(activity, 12f))
+            } else TextView(activity).apply {
+                text = draft.icon.ifBlank { "✦" }; textSize = 34f; setTextColor(ACCENT)
+                gravity = android.view.Gravity.CENTER
+            }, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.Gravity.CENTER
+            ))
         }
         iconCard.addView(iconPreview)
-        iconCard.addView(softButton(activity, "更换动作图标") { pickIcon(activity, draft) { iconPreview.text = draft.icon } })
+        iconCard.addView(softButton(activity, "更换动作图标") { pickIcon(activity, draft) { rebuild() } })
+        iconPreview.setOnClickListener { pickIcon(activity, draft) { rebuild() } }
         box.addView(iconCard)
 
         // 短按
@@ -248,15 +278,10 @@ object ActionSetupPages {
         if (draft.type in setOf(ActionType.OPEN_APP, ActionType.OPEN_APP_SMALL_WINDOW,
                 ActionType.FREEZE_APP, ActionType.FREEFORM_FOREGROUND, ActionType.SIDE_APP_INDEX)) {
             shortCard.addView(softButton(activity, "从已安装应用中选择") {
-                pickApp(activity) { pkg, label ->
-                    input.setText(pkg)
-                    draft.value = pkg
-                    if (draft.iconPackage.isBlank()) {
-                        draft.iconPackage = pkg
-                        draft.label = label
-                        draft.icon = "📱"
-                    }
-                }
+                openAppPicker(activity, { pkg, label ->
+                    applyAppIcon(draft, pkg, label)
+                    rebuild()
+                }, { rebuild() })
             })
         }
         box.addView(shortCard)
@@ -307,7 +332,8 @@ object ActionSetupPages {
                     else if (index < list.size) list[index] = draft
                     else list.add(draft)
                     SettingsStore.save()
-                    activity.closeCustomPage()
+                    // 对齐 GestureEVO：保存后回到「编辑轮盘内容」列表，而不是直接退出到 Tab
+                    openZoneManager(activity, side, zone)
                 }
             })
             if (!create && index < list.size) {
@@ -315,7 +341,7 @@ object ActionSetupPages {
                     text = "删除"; textSize = 14f; setTextColor(Color.rgb(190, 60, 50)); background = null
                     setOnClickListener {
                         list.removeAt(index)
-                        SettingsStore.save(); activity.closeCustomPage()
+                        SettingsStore.save(); openZoneManager(activity, side, zone)
                     }
                 })
             }
@@ -330,6 +356,7 @@ object ActionSetupPages {
         onPicked: () -> Unit
     ) {
         val (scroll, box) = page(activity, "选择动作")
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { onPicked() }
         val search = EditText(activity).apply {
             hint = "搜索动作或分类"; textSize = 15f; setTextColor(TEXT)
             setPadding(dp(activity, 12f), dp(activity, 10f), dp(activity, 12f), dp(activity, 10f))
@@ -380,7 +407,14 @@ object ActionSetupPages {
                         setOnClickListener {
                             draft.type = type
                             draft.value = defaultParam(type)
-                            onPicked()
+                            // 对齐 GestureEVO：选择「打开应用/其他应用的快捷方式」等事件后直接进「选择应用」，
+                            // 选中后自动把图标改成 APP 图标并回到动作设置
+                            if (type in appPickerTypes()) {
+                                openAppPicker(activity, { pkg, label ->
+                                    applyAppIcon(draft, pkg, label)
+                                    onPicked()
+                                }, { openActionCatalog(activity, draft, onPicked) })
+                            } else onPicked()
                         }
                     }
                     val txt = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -438,34 +472,200 @@ object ActionSetupPages {
         else -> ""
     }
 
+    /** 需要进入「选择应用」页的动作类型（对齐 GestureEVO GestureAddActionActivity.selectAction） */
+    private fun appPickerTypes(): Set<ActionType> = setOf(
+        ActionType.OPEN_APP, ActionType.OPEN_APP_SMALL_WINDOW, ActionType.FREEZE_APP,
+        ActionType.FREEFORM_FOREGROUND, ActionType.SIDE_APP_INDEX, ActionType.OTHER_SHORTCUT
+    )
+
+    /** 选中应用后：写入动作参数并自动把图标改为该 APP 图标（对齐 GestureEVO gestureActionIcon 的 OTHER 分支） */
+    private fun applyAppIcon(draft: QuickAction, pkg: String, label: String) {
+        draft.value = pkg
+        draft.label = label
+        draft.icon = "📱"
+        draft.iconPackage = pkg
+    }
+
+    /** 图三「更换动作图标」：应用图标 / 文字图标 / Emoji */
     private fun pickIcon(activity: MainActivity, draft: QuickAction, onPicked: () -> Unit) {
-        val items = arrayOf("使用应用图标") + EMOJIS.toTypedArray()
+        val items = arrayOf("使用应用图标", "使用文字图标") + EMOJIS.toTypedArray()
         AlertDialog.Builder(activity).setTitle("更换动作图标").setItems(items) { _, which ->
-            if (which == 0) {
-                pickApp(activity) { pkg, label ->
+            when {
+                which == 0 -> openAppPicker(activity, { pkg, label ->
                     draft.iconPackage = pkg
                     draft.icon = "📱"
                     draft.label = label
                     onPicked()
+                }, onPicked)
+                which == 1 -> {
+                    val input = EditText(activity).apply {
+                        hint = "输入要显示在图标上的文字"
+                        setText(draft.icon)
+                        textSize = 16f
+                        setTextColor(TEXT)
+                    }
+                    val wrap = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(activity, 20f), dp(activity, 12f), dp(activity, 20f), dp(activity, 8f))
+                        addView(input)
+                    }
+                    AlertDialog.Builder(activity).setTitle("文字图标").setView(wrap)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确定") { _, _ ->
+                            draft.iconPackage = ""
+                            draft.icon = input.text.toString().trim().take(2).ifBlank { "✦" }
+                            onPicked()
+                        }.show()
                 }
-            } else {
-                draft.iconPackage = ""
-                draft.icon = EMOJIS[which - 1]
-                onPicked()
+                else -> {
+                    draft.iconPackage = ""
+                    draft.icon = EMOJIS[which - 2]
+                    onPicked()
+                }
             }
         }.setNegativeButton("取消", null).show()
     }
 
-    private fun pickApp(activity: MainActivity, onPicked: (String, String) -> Unit) {
+    /**
+     * 图二「选择应用」：名称搜索 + 用户应用/系统应用切换 + 真实图标列表卡片。
+     * 对齐 GestureEVO BaseSelectAPPBottomSheet 的筛选、搜索与列表结构。
+     */
+    private fun openAppPicker(
+        activity: MainActivity,
+        onPicked: (String, String) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        val (scroll, box) = page(activity, "选择应用")
+        // 顶部返回：回到上一个自定义页面（由调用方重建）
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { onCancel() }
         val pm = activity.packageManager
-        val apps = pm.getInstalledApplications(0).filter {
-            (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || it.packageName.startsWith("com.flyme")
-        }.sortedBy { it.loadLabel(pm).toString() }
-        val names = apps.map { "${it.loadLabel(pm)}  (${it.packageName})" }.toTypedArray()
-        AlertDialog.Builder(activity).setTitle("选择应用（共 ${apps.size} 个）")
-            .setItems(names) { _, which ->
-                val app = apps[which]
-                onPicked(app.packageName, app.loadLabel(pm).toString())
-            }.setNegativeButton("取消", null).show()
+        val apps = pm.getInstalledApplications(0).sortedBy {
+            runCatching { it.loadLabel(pm).toString() }.getOrDefault(it.packageName)
+        }
+
+        val search = EditText(activity).apply {
+            hint = "🔍  名称"
+            textSize = 15f
+            setTextColor(TEXT)
+            setHintTextColor(SUB)
+            setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 10f).toFloat()
+                setColor(Color.WHITE)
+                setStroke(dp(activity, 1f), Color.rgb(150, 130, 126))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(activity, 12f)) }
+        }
+        box.addView(search)
+
+        var systemOnly = false
+        val userChip = Button(activity).apply {
+            textSize = 15f
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(activity, 18f), dp(activity, 8f), dp(activity, 18f), dp(activity, 8f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, dp(activity, 12f), 0) }
+        }
+        val sysChip = Button(activity).apply {
+            textSize = 15f
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(activity, 18f), dp(activity, 8f), dp(activity, 18f), dp(activity, 8f))
+        }
+        fun paintChips() {
+            userChip.text = if (systemOnly) "用户应用" else "✓  用户应用"
+            sysChip.text = if (systemOnly) "✓  系统应用" else "系统应用"
+            userChip.background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 22f).toFloat()
+                setColor(if (systemOnly) Color.rgb(238, 228, 224) else Color.rgb(252, 222, 218))
+                if (systemOnly) setStroke(1, Color.rgb(150, 130, 126))
+            }
+            sysChip.background = GradientDrawable().apply {
+                cornerRadius = dp(activity, 22f).toFloat()
+                setColor(if (systemOnly) Color.rgb(252, 222, 218) else Color.rgb(238, 228, 224))
+                if (!systemOnly) setStroke(1, Color.rgb(150, 130, 126))
+            }
+            userChip.setTextColor(ACCENT); sysChip.setTextColor(TEXT)
+        }
+        paintChips()
+        val chips = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(activity, 12f))
+            addView(userChip); addView(sysChip)
+        }
+        box.addView(chips)
+
+        val listBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(listBox)
+
+        val iconCache = HashMap<String, android.graphics.drawable.Drawable?>()
+        fun appIcon(app: ApplicationInfo): android.graphics.drawable.Drawable? =
+            iconCache.getOrPut(app.packageName) { runCatching { app.loadIcon(pm) }.getOrNull() }
+        val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        fun render() {
+            listBox.removeAllViews()
+            val q = search.text.toString().trim().lowercase()
+            var shown = 0
+            for (app in apps) {
+                val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                if (isSystem != systemOnly) continue
+                val label = runCatching { app.loadLabel(pm).toString() }.getOrDefault(app.packageName)
+                if (q.isNotBlank() && !label.lowercase().contains(q) &&
+                    !app.packageName.lowercase().contains(q)) continue
+                if (shown >= 60) break
+                shown++
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(activity, 16f).toFloat()
+                        setColor(CARD)
+                    }
+                    minimumHeight = dp(activity, 76f)
+                    setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
+                }
+                row.addView(ImageView(activity).apply {
+                    setImageDrawable(appIcon(app))
+                    layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 56f)).apply {
+                        setMargins(0, 0, dp(activity, 16f), 0)
+                    }
+                })
+                val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                texts.addView(TextView(activity).apply {
+                    text = label; textSize = 19f; setTextColor(TEXT)
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                texts.addView(TextView(activity).apply {
+                    text = app.packageName; textSize = 13f; setTextColor(SUB)
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.setOnClickListener { onPicked(app.packageName, label) }
+                listBox.addView(row)
+            }
+            if (shown == 0) listBox.addView(hint(activity, "没有匹配的应用，试试切换「用户应用 / 系统应用」或换个关键词"))
+            else if (shown >= 60) listBox.addView(hint(activity, "仅显示前 60 个结果，输入名称可快速筛选"))
+        }
+        val renderRunnable = Runnable { render() }
+        userChip.setOnClickListener { systemOnly = false; paintChips(); render() }
+        sysChip.setOnClickListener { systemOnly = true; paintChips(); render() }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchHandler.removeCallbacks(renderRunnable)
+                searchHandler.postDelayed(renderRunnable, 150L)
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        render()
+        activity.showCustomPage(scroll)
     }
 }

@@ -99,12 +99,12 @@ object OverlayController {
     }
 
     fun show(context: Context, side: GestureSide, actions: List<QuickAction>,
-             detectedCenters: List<PointF>?) {
-        runOnMain { showInternal(context, side, actions, detectedCenters) }
+             detectedCenters: List<PointF>?, preview: Boolean = false) {
+        runOnMain { showInternal(context, side, actions, detectedCenters, preview) }
     }
 
     private fun showInternal(context: Context, side: GestureSide, actions: List<QuickAction>,
-                             detectedCenters: List<PointF>?) {
+                              detectedCenters: List<PointF>?, preview: Boolean = false) {
         val settings = SettingsStore.get()
         if (!settings.enabled) return
         val host = resolveHostSimple()
@@ -116,7 +116,7 @@ object OverlayController {
         val (hostContext, wm, windowType) = host
         val (screenW, screenH) = screenSize(hostContext)
         val density = hostContext.resources.displayMetrics.density
-        val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
+        val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters, preview)
         if (items.isEmpty()) return
         dismissInternal()
         lastSide = side
@@ -183,7 +183,7 @@ object OverlayController {
 
     private fun buildRenderItems(
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float,
-        fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?
+        fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?, preview: Boolean = false
     ): List<RenderItem> {
         if (!settings.plusMode) {
             val enabled = fallbackActions.filter { it.enabled }.take(settings.buttonCount)
@@ -197,8 +197,9 @@ object OverlayController {
         // 「按应用区分轮盘组」已关闭：plusMode 下恒定使用统一的内/外弧按钮组
         val inner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
         val outer = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
+        // 轮盘组预览只显示已添加图标，不显示＋号入口（＋号入口移到轮盘组管理页）
         val slots = ArcLayout.computeDualArcSlots(
-            settings, side, screenW, screenH, density, inner.size, outer.size
+            settings, side, screenW, screenH, density, inner.size, outer.size, includePlus = !preview
         )
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer

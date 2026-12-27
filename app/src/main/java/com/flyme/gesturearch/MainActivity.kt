@@ -438,10 +438,13 @@ class MainActivity : Activity() {
         )
         val outerCap = caps.sum()
         val zoneCard = card(this,
-            "编辑轮盘组（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
+            "轮盘组管理（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
         )
         zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，不区分前台应用，只按当前侧别镜像轮盘位置；初始均为空白，各显示一个＋号。", 12f))
-        zoneCard.addView(label(this, "点预览后在屏幕上直接点＋号，即可跳转到「动作设置」→「选择要触发的事件」添加图标；配置参考 GestureEVO。", 12f))
+        zoneCard.addView(label(this, "轮盘预览只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
+        zoneCard.addView(row(this,
+            primaryButton(this, "轮盘组管理（轮盘 - 默认）") { WheelManagerPages.openHome(this) }
+        ))
         zoneCard.addView(row(this,
             primaryButton(this, "预览左侧轮盘") { ensureAccessibilityForPreview(GestureSide.LEFT) },
             primaryButton(this, "预览右侧轮盘") { ensureAccessibilityForPreview(GestureSide.RIGHT) },
