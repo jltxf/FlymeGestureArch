@@ -168,7 +168,7 @@ object OverlayController {
         val channel = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             "悬浮窗权限" else "无障碍悬浮窗"
         EventHub.log("悬浮窗", "INFO",
-            "[$channel] ${if (preview) "预览" else "显示"} ${side.display} 按钮 ×${items.size}（三列同心圆，无＋号），模式 ${settings.layoutMode}")
+            "[$channel] ${if (preview) "预览" else "显示"} ${side.display} 按钮 ×${items.size}（三列同心圆，以系统第 4 个图标为基点，无＋号），模式 ${settings.layoutMode}")
     }
 
     private fun buildRenderItems(

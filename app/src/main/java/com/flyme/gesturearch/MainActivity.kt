@@ -335,8 +335,8 @@ class MainActivity : Activity() {
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
             if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
         base.addView(label(this,
-            "三列同心圆：第 2 列为系统六键弧，辅助图标在第 1 列（外侧，至少 7 个，铺满扩到容量更大的下一环）与第 3 列（内侧，固定 3 个）；" +
-                "两列相对系统弧各偏移 ${s.dualArcGapRings} 个图标格，共用圆心与角度窗口。图标直径固定 ${ICON_DIAMETER_DP}dp。校准只微调角度与基准半径。", 12f))
+            "三列同心圆以系统手势第 4 个图标所在射线为对齐基点：第 2 列为系统 7 个图标，第 1 列（外侧）首环 7 个与其径向一一对齐，超过 7 个扩到 9、11… 的下一环，第 3 列（内侧）固定 3 个；" +
+                "两列相对系统弧各偏移 ${s.dualArcGapRings} 倍系统图标间距。图标直径固定 ${ICON_DIAMETER_DP}dp。校准只微调角度与基准半径。", 12f))
         base.addView(row(this,
             primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
                 ArcCalibrator.start { result ->
@@ -406,10 +406,10 @@ class MainActivity : Activity() {
             s.plusMode = it; SettingsStore.save(); switchTab(1)
         })
         if (s.plusMode) {
-            base.addView(seekRow(this, "第 1 列最多外扩环数（首环 ≥7，铺满自动扩下一环）", s.outerMaxRings, 1, 6, " 环") {
+            base.addView(seekRow(this, "第 1 列最多外扩环数（首环 7 个，铺满扩到 9 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save(); switchTab(1)
             })
-            base.addView(seekRow(this, "第 1 / 3 列相对第 2 列系统图标弧间距（1.0 = 一个图标格）",
+            base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距）",
                 (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
                 s.dualArcGapRings = it / 10f; SettingsStore.save()
             })
@@ -433,7 +433,7 @@ class MainActivity : Activity() {
         val caps = ArcLayout.ringCapacities(s, capW, capH, resources.displayMetrics.density)
         val zoneCard = card(this, "轮盘组管理")
         zoneCard.addView(label(this,
-            "三列容量：第 3 列 ${caps.firstOrNull() ?: 3} 个 · 第 2 列系统六键 · 第 1 列 ${caps.drop(1).joinToString(" + ")}（${caps.size - 1} 环，逐环递增）；左右侧统一同一套图标，不区分前台应用。", 12f))
+            "三列容量：第 3 列 ${caps.firstOrNull() ?: 3} 个 · 第 2 列系统 7 个图标（第 4 个为同心圆对齐基点）· 第 1 列 ${caps.drop(1).joinToString(" + ")}（首环 7 个，铺满扩到 9、11…）；左右侧统一同一套图标。", 12f))
         zoneCard.addView(label(this, "实际使用与轮盘预览都只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
         zoneCard.addView(row(this,
             primaryButton(this, "轮盘组管理（轮盘 - 默认）") { WheelManagerPages.openHome(this) }
@@ -455,7 +455,8 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, dp(this@MainActivity, 10f)) }
             }
-            entry.addView(label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 14f, AppUi.TEXT))
+            val zoneLimit = if (zone == ArcZone.INNER) (caps.firstOrNull() ?: 3) else caps.drop(1).sum()
+            entry.addView(label(this, "轮盘组 · ${zone.display}（已添加 ${list.size} / 上限 $zoneLimit 个）", 14f, AppUi.TEXT))
             val ops = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             fun op(text: String, onClick: () -> Unit) {
                 ops.addView(Button(this@MainActivity).apply {

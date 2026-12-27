@@ -109,7 +109,7 @@ object ActionSetupPages {
         val outerCaps = rings.drop(1)
         val limit = if (zone == ArcZone.INNER) (rings.firstOrNull() ?: 3) else outerCaps.sum()
         box.addView(hint(activity,
-            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "第 3 列固定只放 3 个图标" else "第 1 列 ${outerCaps.size} 环容量 ${outerCaps.joinToString(" + ")}，铺满后外扩且每环容量递增"}"
+            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "第 3 列固定只放 3 个图标，与系统第 2/4/6 个图标径向对齐" else "第 1 列首环固定 7 个（对齐系统 7 个图标），超过 7 个自动扩到容量更大的下一环：${outerCaps.joinToString(" + ")}"}"
         ))
         val card = tile(activity, "已添加的动作（${list.size}）")
         list.forEachIndexed { idx, action ->

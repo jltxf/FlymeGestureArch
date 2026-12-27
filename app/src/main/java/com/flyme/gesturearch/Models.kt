@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * 辅助图标直径（dp），与 Flyme 原生六键图标对齐，固定不可调。
- * 同心环的半径步进与同环最小弦长都由这个尺寸加间隙决定，容量随半径递增。
+ * 同心环的半径步进与同环最小弦长跟随系统 7 个图标的实际间距，容量随半径递增。
  */
 const val ICON_DIAMETER_DP = 40
 
@@ -51,10 +51,10 @@ enum class ActionType(val display: String, val category: String) {
     }
 }
 
-/** 辅助手势槽位：inner=区域3（最多3个），outer=区域1（按 GestureEVO Ring 动态扩展） */
+/** 辅助手势槽位：INNER=第 3 列（固定 3 个），OUTER=第 1 列（首环 7 个，铺满自动扩到 9/11…） */
 enum class ArcZone(val display: String) {
     INNER("第 3 列（内侧环，最多 3 个）"),
-    OUTER("第 1 列（外侧环，自动扩环）")
+    OUTER("第 1 列（首环 7 个，自动扩环）")
 }
 
 data class QuickAction(
@@ -110,9 +110,9 @@ data class AppSettings(
     var openAppInSmallWindow: Boolean = true,      // 打开应用默认以 Flyme 小窗显示（logcat 实证 windowingMode=11）
     var smallWindowMode: Int = 11,                 // Flyme 私有小窗模式；11 被拒时回退标准 freeform=5
     var plusMode: Boolean = true,                  // 轮盘组模式（在管理页逐步添加图标）
-    var outerMaxRings: Int = 4,                    // 同心圆环最多环数，第 1 环至少 6 个，往外容量递增
-    var dualArcGapRings: Float = 1.0f,             // 第 1 环相对系统图标弧的间距（单位：图标格 40dp+10dp）
-    var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp，同时作为环间/同环间隙
+    var outerMaxRings: Int = 4,                    // 第 1 列最多外扩环数：7 → 9 → 11…
+    var dualArcGapRings: Float = 1.0f,             // 第 1/3 列相对系统图标弧的间距倍数（1.0 = 系统相邻图标弦长）
+    var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp（保留兼容旧配置）
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
     var calibratedAtMs: Long = 0L,                 // 最近一次校准时间
     var calibratedNodeCount: Int = 0,              // 最近一次校准使用的原生按钮节点数

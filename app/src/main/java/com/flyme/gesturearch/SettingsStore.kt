@@ -19,6 +19,7 @@ object SettingsStore {
     private const val KEY_DUAL_ARC_MIGRATED = "dual_arc_v5"
     private const val KEY_ICON_SIZE_MIGRATED = "icon_size_v6"
     private const val KEY_COLUMNS_MIGRATED = "three_columns_v8"
+    private const val KEY_FIRST_RING_SEVEN = "first_ring_seven_v9"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -102,6 +103,32 @@ object SettingsStore {
             save(cached)
             EventHub.log("设置", "INFO",
                 "三列同心圆布局：第 3 列 ${cached.innerButtons.size}/3 个，第 1 列各环 ${caps.drop(1).joinToString("+")} 个槽位（退回 $movedBack 个图标）")
+        }
+        // V9：旧版按 50dp 图标格算容量，真机 density=4 时首环只放得下 5 个。
+        // 现在首环固定 7 个并与系统 7 个图标径向对齐，覆盖安装时补齐不足的默认动作，
+        // 让用户一呼出就能看到以系统第 4 个图标为基点的完整同心圆。
+        if (!prefs.getBoolean(KEY_FIRST_RING_SEVEN, false)) {
+            while (cached.innerButtons.size > 3) {
+                cached.outerButtons.add(0, cached.innerButtons.removeAt(cached.innerButtons.size - 1))
+            }
+            val fill = listOf(
+                QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4"),
+                QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3"),
+                QuickAction("最近任务", "▤", ActionType.RECENT_APP),
+                QuickAction("截图", "✂", ActionType.SCREENSHOT)
+            )
+            var added = 0
+            for (a in fill) {
+                if (cached.outerButtons.size >= 7) break
+                cached.outerButtons.add(a.copyAction())
+                added++
+            }
+            prefs.edit().putBoolean(KEY_FIRST_RING_SEVEN, true).apply()
+            save(cached)
+            val dm = context.resources.displayMetrics
+            val caps = ArcLayout.ringCapacities(cached, dm.widthPixels, dm.heightPixels, dm.density)
+            EventHub.log("设置", "INFO",
+                "第 1 列首环已对齐系统 7 个图标：补 $added 个默认动作，各环容量 ${caps.drop(1).joinToString("+")}（共 ${cached.outerButtons.size} 个图标）")
         }
     }
 
