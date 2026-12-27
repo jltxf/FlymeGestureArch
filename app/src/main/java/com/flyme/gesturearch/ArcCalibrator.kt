@@ -149,16 +149,22 @@ object ArcCalibrator {
         }
         if (points.size < 4) return
 
-        val fit = ArcLayout.fitFromDetectedPoints(points, GestureSide.LEFT, screenW, screenH)
+        val s = SettingsStore.get()
+        val fit = ArcLayout.fitWithTaskerPrior(points, GestureSide.LEFT, screenW, screenH, s)
             ?: run {
-                EventHub.log("校准", "WARN", "候选点不满足圆弧几何约束（${points.size} 个：$sample），等待下一次手势")
+                val prior = ArcLayout.defaultGeometry(s, screenW, screenH)
+                val dev = points.map { p ->
+                    val dx = p.x - prior.cx; val dy = p.y - prior.cy
+                    abs(sqrt(dx.toDouble() * dx + dy.toDouble() * dy) - prior.radius).roundToInt()
+                }
+                EventHub.log("校准", "WARN",
+                    "候选点偏离 Tasker 标定弧（${points.size} 个：$sample，径向偏差 ${dev.take(8)}px），等待下一次手势")
                 if (armed) {
-                    lastStatus = "校准中 · 第${attemptCount}次：${points.size}个点不满足圆弧约束，继续等待下一次手势"
+                    lastStatus = "校准中 · 第${attemptCount}次：${points.size}点偏离标定弧（偏差 ${dev.take(6)}px），继续等待"
                     CalibrationBanner.show(lastStatus)
                 }
                 return
             }
-        val s = SettingsStore.get()
         val old = ArcLayout.defaultGeometry(s, screenW, screenH)
         s.arcCenterXRatio = fit.geometry.cx / screenW
         s.arcCenterYRatio = fit.geometry.cy / screenH
@@ -175,7 +181,7 @@ object ArcCalibrator {
             OverlayController.dismiss(immediate = true)
             if (showingSide != null) GestureCoordinator.previewSide(showingSide)
         }
-        val msg = "$source 校准完成：${fit.pointCount} 个原生按钮，" +
+        val msg = "$source ${fit.mode}校准完成：${fit.pointCount} 个原生按钮，" +
             "圆心 (${fit.geometry.cx.roundToInt()}, ${fit.geometry.cy.roundToInt()}) " +
             "→ (${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)})，" +
             "基准半径 ${fit.geometry.radius.roundToInt()}px → 比例 ${s.arcRadiusRatio.toString().take(7)}" +

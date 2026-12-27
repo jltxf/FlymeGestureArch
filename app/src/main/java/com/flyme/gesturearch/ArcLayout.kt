@@ -2,6 +2,7 @@ package com.flyme.gesturearch
 
 import android.graphics.PointF
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -228,6 +229,72 @@ object ArcLayout {
     }
 
     private fun atan2Safe(y: Float, x: Float): Double = kotlin.math.atan2(y.toDouble(), x.toDouble())
+
+    /** 带 Tasker 先验约束的校准结果 */
+    data class PriorFitResult(
+        val geometry: ArcGeometry,
+        val pointCount: Int,
+        val maxResidualPx: Float,
+        val mode: String
+    )
+
+    /**
+     * 以 Tasker 六点标定为先验校准：
+     * 短弧上只有 4~6 个点时，无约束最小二乘圆拟合对噪声极敏感（半径/圆心会发散），
+     * 因此先用先验圆弧筛选真实原生按钮点，再决定采用自由拟合，还是保留先验圆心/半径仅微调角度。
+     * 仅用于校准圆心/半径/角度，不参与手势出现与消失的判定。
+     */
+    fun fitWithTaskerPrior(
+        detectedCenters: List<PointF>,
+        side: GestureSide,
+        screenW: Int,
+        screenH: Int,
+        settings: AppSettings
+    ): PriorFitResult? {
+        if (detectedCenters.size < 4) return null
+        val pts = detectedCenters.map { p ->
+            PointF(if (side == GestureSide.RIGHT) screenW - p.x else p.x, p.y)
+        }
+        val prior = defaultGeometry(settings, screenW, screenH)
+        val inliers = ArrayList<PointF>()
+        var maxDev = 0f
+        for (p in pts) {
+            val dx = p.x - prior.cx
+            val dy = p.y - prior.cy
+            val r = sqrt(dx.toDouble() * dx + dy.toDouble() * dy).toFloat()
+            val dev = abs(r - prior.radius)
+            val angle = Math.toDegrees(atan2Safe(dy, dx)).toFloat()
+            val withinAngle = angle >= prior.startAngle - 25f && angle <= prior.endAngle + 30f
+            if (withinAngle && dev <= prior.radius * 0.28f) {
+                inliers.add(p)
+                maxDev = maxOf(maxDev, dev)
+            }
+        }
+        if (inliers.size < 4) return null
+        val free = fitCircle(inliers)
+        val useFree = free != null &&
+                free.third in prior.radius * 0.55f..prior.radius * 1.5f &&
+                abs(free.first - prior.cx) <= screenW * 0.45f &&
+                abs(free.second - prior.cy) <= screenH * 0.45f
+        if (useFree && free != null) {
+            val angles = inliers.map { Math.toDegrees(atan2Safe(it.y - free.second, it.x - free.first)).toFloat() }
+            val a0 = angles.minOrNull() ?: return null
+            val a1 = angles.maxOrNull() ?: return null
+            val residual = inliers.maxOf { p ->
+                val dx = p.x - free.first; val dy = p.y - free.second
+                abs(sqrt(dx.toDouble() * dx + dy.toDouble() * dy) - free.third).toFloat()
+            }
+            return PriorFitResult(ArcGeometry(free.first, free.second, free.third, a0, a1),
+                inliers.size, residual, "自由拟合")
+        }
+        val angles = inliers.map { Math.toDegrees(atan2Safe(it.y - prior.cy, it.x - prior.cx)).toFloat() }
+        val a0 = angles.minOrNull() ?: return null
+        val a1 = angles.maxOrNull() ?: return null
+        return PriorFitResult(
+            ArcGeometry(prior.cx, prior.cy, prior.radius, a0, a1),
+            inliers.size, maxDev, "先验约束（Tasker 六点标定）"
+        )
+    }
 
     /**
      * 从原生手势按钮中心点拟合拱形（统一镜像到左侧坐标系），带离群点剔除与几何合理性校验。
