@@ -331,7 +331,7 @@ object WheelManagerPages {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
             addView(TextView(activity).apply {
-                text = "内/外弧相对系统图标间距（单位：按钮格）"
+                text = "内/外弧相对系统图标间距（单位：固定布局格，不随图标大小变化）"
                 textSize = 17f; setTextColor(TEXT)
                 setTypeface(null, Typeface.BOLD)
             })

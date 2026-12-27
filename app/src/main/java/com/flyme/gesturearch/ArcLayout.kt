@@ -50,9 +50,23 @@ object ArcLayout {
     private fun nativeRadius(settings: AppSettings, radius: Float, density: Float): Float =
         max(80f * density, radius + settings.arcOffsetDp * density)
 
-    /** 内外弧相对原生图标弧的间距，至少 0.4 个按钮格 */
-    private fun arcGap(settings: AppSettings, cell: Float): Float =
-        cell * settings.dualArcGapRings.coerceIn(0.4f, 3f)
+    /**
+     * 布局基准格：Tasker 六点标定 / GestureEVO itemDiameter 对应的 56dp + 10dp 间隙。
+     * 槽位中心只由它决定，与实际绘制的「辅助图标直径」解耦：调小图标不会挪动整条弧、
+     * 不会改变环间距与每环容量，也就不会出现辅助图标与系统图标交错误位。
+     */
+    private const val LAYOUT_BASE_DP = 56f
+
+    private fun layoutCell(settings: AppSettings, density: Float): Float =
+        (LAYOUT_BASE_DP + settings.outerGapDp) * density
+
+    /** 内外弧相对原生图标弧的间距（固定布局格，至少 0.4 格） */
+    private fun arcGap(settings: AppSettings, density: Float): Float =
+        layoutCell(settings, density) * settings.dualArcGapRings.coerceIn(0.4f, 3f)
+
+    /** 外弧每环半径步进（固定布局格 × 1.3，不随图标直径变化） */
+    private fun layoutStep(settings: AppSettings, density: Float): Float =
+        LAYOUT_BASE_DP * density * settings.outerRadiusStep
 
     /**
      * 某个半径上、屏幕安全区允许的角度区间（角落象限 -90°~0°，统一为左侧坐标系）。
@@ -81,7 +95,7 @@ object ArcLayout {
         return if (high <= low) low to low else low to high
     }
 
-    /** 把期望的角度窗口裁剪到屏幕安全区，返回 (起始角, 张角)；配置页容量与实际槽位共用此函数 */
+    /** 把期望的角度窗口裁剪到屏幕安全区，返回 (起始角, 张角)；仅内弧使用，保证固定数量的槽位一个不丢 */
     private fun ringWindow(
         geo: ArcGeometry, radius: Float, wantedStart: Float, wantedSweep: Float,
         screenW: Int, screenH: Int, half: Float, margin: Float
@@ -93,36 +107,58 @@ object ArcLayout {
     }
 
     /** 外弧张角起点（跟随系统图标弧中心） */
-    private fun outerWantedStart(settings: AppSettings, geo: ArcGeometry, sweep: Float): Float {
+    private fun outerWantedStart(geo: ArcGeometry, sweep: Float): Float {
         val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
         return geo.startAngle + innerSpan / 2f - sweep / 2f
     }
 
-    /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量（已扣除屏幕安全区裁掉的角度） */
-    fun outerRingCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> {
-        val diameter = settings.buttonDiameterDp * density
-        val cell = diameter + settings.outerGapDp * density
-        val half = diameter / 2f
+    /**
+     * 外弧全部可用槽位：每环按完整张角均匀取点，只剔除越界点、不重新铺开角度。
+     * 若按各环裁剪后的角度窗口重新均分，外侧几环的起点/张角会与内弧、原生弧不同，
+     * 三条弧不再平行，视觉上就是「辅助图标错位」。配置页容量与实际绘制共用此函数。
+     */
+    private fun outerSlotCenters(
+        settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
+    ): List<Slot> {
+        // 越界判据同样按固定布局格，避免调图标直径时可用槽位数变化、已配置图标被挪位
+        val half = LAYOUT_BASE_DP * density / 2f
         val margin = 6f * density
+        val cell = layoutCell(settings, density)
         val geo = defaultGeometry(settings, screenW, screenH)
-        val base = nativeRadius(settings, geo.radius, density) + arcGap(settings, cell)
+        val base = nativeRadius(settings, geo.radius, density) + arcGap(settings, density)
         val sweep = effectiveSweep(settings)
-        val wantedStart = outerWantedStart(settings, geo, sweep)
-        val step = diameter * settings.outerRadiusStep
-        return (0 until settings.outerMaxRings.coerceIn(1, 6)).map { i ->
-            val r = base + i * step
-            val (_, span) = ringWindow(geo, r, wantedStart, sweep, screenW, screenH, half, margin)
-            val ratio = (cell / (2f * r)).coerceIn(0f, 1f).toDouble()
+        val outerStart = outerWantedStart(geo, sweep)
+        val step = layoutStep(settings, density)
+        val result = ArrayList<Slot>()
+        var reverse = false
+        for (ringIdx in 0 until settings.outerMaxRings.coerceIn(1, 6)) {
+            val radius = base + ringIdx * step
+            val ratio = (cell / (2f * radius)).coerceIn(0f, 1f).toDouble()
             val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
-            if (itemAngle <= 0f || span <= 0f) 0 else floor(span / itemAngle).toInt()
+            val cap = if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
+            for (i in 0 until cap) {
+                val k = if (reverse) cap - 1 - i else i
+                val angle = outerStart + sweep * ((k + 0.5f) / cap)
+                val center = polarToScreen(geo.cx, geo.cy, radius, angle, side, screenW, screenH, half, margin)
+                if (center != null) result.add(Slot(center, ArcZone.OUTER, ringIdx + 1, false, 0))
+            }
+            reverse = !reverse
         }
+        return result
+    }
+
+    /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量（与实际可绘制槽位严格一致） */
+    fun outerRingCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> {
+        val slots = outerSlotCenters(settings, GestureSide.LEFT, screenW, screenH, density)
+        return (1..settings.outerMaxRings.coerceIn(1, 6)).map { r -> slots.count { it.ringIndex == r } }
     }
 
     /**
      * 双弧动态槽位（以 Tasker 标定的「原生六键弧」为中间基准，辅助图标分布在其上下两侧）：
      * - 区域3（INNER）：原生弧靠圆心一侧（屏幕下方），最多 innerMaxCount（默认3）个，未满时末尾附一个「+」
      * - 区域1（OUTER）：原生弧远离圆心一侧（屏幕上方），按 GestureEVO Ring 公式逐环扩展
-     *   （半径步进 diameter*1.3，奇偶环反序），最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
+     *   （半径步进 固定布局格*1.3，奇偶环反序），最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
+     * 槽位几何与 buttonDiameterDp 解耦：图标直径只影响圆的大小，不影响位置。
      */
     fun computeDualArcSlots(
         settings: AppSettings,
@@ -135,19 +171,18 @@ object ArcLayout {
         includePlus: Boolean = true
     ): List<Slot> {
         val diameter = settings.buttonDiameterDp * density
-        val gap = settings.outerGapDp * density
-        val cell = diameter + gap
         val half = diameter / 2f
         val margin = 6f * density
         val geo = defaultGeometry(settings, screenW, screenH)
         val native = nativeRadius(settings, geo.radius, density)
-        val gapPx = arcGap(settings, cell)
+        val gapPx = arcGap(settings, density)
         // 内弧/外弧分别放在原生六键弧的两侧，各隔开一个按钮格，避免与系统图标重叠
         val innerRadius = max(80f * density, native - gapPx)
         val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
         // 内弧先按屏幕安全区收缩角度窗口，再均匀铺开槽位：不丢弃任何已配置图标
+        val layoutHalf = LAYOUT_BASE_DP * density / 2f
         val (innerStart, innerSafeSpan) = ringWindow(
-            geo, innerRadius, geo.startAngle, innerSpan, screenW, screenH, half, margin
+            geo, innerRadius, geo.startAngle, innerSpan, screenW, screenH, layoutHalf, margin
         )
         val result = ArrayList<Slot>()
 
@@ -169,29 +204,8 @@ object ArcLayout {
         }
 
         // ② 区域1：外弧（原生弧远离圆心一侧），GestureEVO Ring 动态容量 + 最多 4 环
-        val sweep = effectiveSweep(settings)
-        val outerStart = outerWantedStart(settings, geo, sweep)
-        var ringRadius = native + gapPx
-        val step = diameter * settings.outerRadiusStep
-        // 生成所有环的候选槽位；角度窗口已裁到安全区内，容量与配置页上限一致
-        val safe = ArrayList<Slot>()
-        var reverse = false
-        for (ringIdx in 0 until settings.outerMaxRings.coerceIn(1, 6)) {
-            val (rStart, rSweep) = ringWindow(
-                geo, ringRadius, outerStart, sweep, screenW, screenH, half, margin
-            )
-            val ratio = (cell / (2f * ringRadius)).coerceIn(0f, 1f).toDouble()
-            val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
-            val cap = if (itemAngle <= 0f || rSweep <= 0f) 0 else floor(rSweep / itemAngle).toInt()
-            for (i in 0 until cap) {
-                val k = if (reverse) cap - 1 - i else i
-                val angle = rStart + rSweep * ((k + 0.5f) / cap)
-                val center = polarToScreen(geo.cx, geo.cy, ringRadius, angle, side, screenW, screenH, half, margin)
-                if (center != null) safe.add(Slot(center, ArcZone.OUTER, ringIdx + 1, false, 0))
-            }
-            reverse = !reverse
-            ringRadius += step
-        }
+        // 槽位中心由固定布局格决定，与辅助图标直径解耦，避免调尺寸后各环错位
+        val safe = outerSlotCenters(settings, side, screenW, screenH, density)
         val outerVisible = outerCount.coerceIn(0, safe.size)
         val outerSlots = outerVisible + if (includePlus && outerVisible < safe.size) 1 else 0
         for (i in 0 until minOf(outerSlots, safe.size)) {

@@ -108,7 +108,7 @@ data class AppSettings(
     var innerMaxCount: Int = 3,                    // 区域3（内弧）最多 3 个图标
     var outerMaxRings: Int = 4,                    // 区域1（外弧）最多扩 4 个半圆弧
     var outerSweepAngle: Float = 0f,               // 外弧张角：0=跟随系统图标弧角度范围，另可 90/140
-    var dualArcGapRings: Float = 1.0f,              // 内/外弧相对原生按钮弧的间距（单位：按钮直径+间隙）
+    var dualArcGapRings: Float = 1.0f,              // 内/外弧相对原生按钮弧的间距（单位：固定布局格 56dp+10dp，不随图标直径变化）
     var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp
     var outerRadiusStep: Float = 1.3f,             // GestureEVO 每环半径步进 itemDiameter * 1.3
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
