@@ -52,8 +52,8 @@ object ArcLayout {
 
     /**
      * 布局基准格：Tasker 六点标定 / GestureEVO itemDiameter 对应的 56dp + 10dp 间隙。
-     * 槽位中心只由它决定，与实际绘制的「辅助图标直径」解耦：调小图标不会挪动整条弧、
-     * 不会改变环间距与每环容量，也就不会出现辅助图标与系统图标交错误位。
+     * 槽位中心只由它决定，与实际绘制的「辅助图标直径」(固定 ICON_DIAMETER_DP) 解耦：
+     * 图标大小不会挪动整条弧、不会改变环间距与每环容量，也就不会出现辅助图标与系统图标交错误位。
      */
     private const val LAYOUT_BASE_DP = 56f
 
@@ -120,7 +120,7 @@ object ArcLayout {
     private fun outerSlotCenters(
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
     ): List<Slot> {
-        // 越界判据同样按固定布局格，避免调图标直径时可用槽位数变化、已配置图标被挪位
+        // 越界判据同样按固定布局格，保证可用槽位数不随绘制尺寸变化、已配置图标不被挪位
         val half = LAYOUT_BASE_DP * density / 2f
         val margin = 6f * density
         val cell = layoutCell(settings, density)
@@ -158,7 +158,7 @@ object ArcLayout {
      * - 区域3（INNER）：原生弧靠圆心一侧（屏幕下方），最多 innerMaxCount（默认3）个，未满时末尾附一个「+」
      * - 区域1（OUTER）：原生弧远离圆心一侧（屏幕上方），按 GestureEVO Ring 公式逐环扩展
      *   （半径步进 固定布局格*1.3，奇偶环反序），最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
-     * 槽位几何与 buttonDiameterDp 解耦：图标直径只影响圆的大小，不影响位置。
+     * 槽位几何与图标直径解耦：直径固定为 ICON_DIAMETER_DP，位置由固定布局格决定。
      */
     fun computeDualArcSlots(
         settings: AppSettings,
@@ -170,7 +170,7 @@ object ArcLayout {
         outerCount: Int,
         includePlus: Boolean = true
     ): List<Slot> {
-        val diameter = settings.buttonDiameterDp * density
+        val diameter = ICON_DIAMETER_DP * density
         val half = diameter / 2f
         val margin = 6f * density
         val geo = defaultGeometry(settings, screenW, screenH)
@@ -204,7 +204,7 @@ object ArcLayout {
         }
 
         // ② 区域1：外弧（原生弧远离圆心一侧），GestureEVO Ring 动态容量 + 最多 4 环
-        // 槽位中心由固定布局格决定，与辅助图标直径解耦，避免调尺寸后各环错位
+        // 槽位中心由固定布局格决定，与辅助图标直径解耦，避免尺寸差异导致各环错位
         val safe = outerSlotCenters(settings, side, screenW, screenH, density)
         val outerVisible = outerCount.coerceIn(0, safe.size)
         val outerSlots = outerVisible + if (includePlus && outerVisible < safe.size) 1 else 0
@@ -279,7 +279,7 @@ object ArcLayout {
         detectedCenters: List<PointF>? = null
     ): List<PointF> {
         val n = count.coerceIn(1, 8)
-        val diameter = settings.buttonDiameterDp * density
+        val diameter = ICON_DIAMETER_DP * density
         val half = diameter / 2f
         val margin = 8f * density
 
@@ -312,7 +312,7 @@ object ArcLayout {
         settings: AppSettings, side: GestureSide,
         screenW: Int, screenH: Int, density: Float, count: Int, half: Float
     ): List<PointF> {
-        val diameter = settings.buttonDiameterDp * density
+        val diameter = ICON_DIAMETER_DP * density
         val gap = 12f * density
         val cell = diameter + gap
         val columns = settings.gridColumns.coerceIn(1, 8).coerceAtMost(count)

@@ -122,7 +122,7 @@ object OverlayController {
         lastSide = side
         lastWm = wm
         lastWindowType = windowType
-        val diameter = (settings.buttonDiameterDp * density).roundToInt()
+        val diameter = (ICON_DIAMETER_DP * density).roundToInt()
         val winW = diameter + (16f * density).roundToInt()
         val labelH = 0   // 辅助按钮固定只显示图标，不再提供文字标签选项
         val winH = diameter + labelH + (8f * density).roundToInt()
@@ -205,10 +205,10 @@ object OverlayController {
         val shownOuter = slots.count { it.zone == ArcZone.OUTER && !it.isPlus }
         if (shownInner < inner.size || shownOuter < outer.size) {
             EventHub.log("悬浮窗", "WARN",
-                "屏幕安全区不足：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size} 个可绘制，建议调小辅助图标直径")
+                "屏幕安全区不足：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size} 个可绘制，建议减少图标数量或调整内外弧间距")
         } else {
             EventHub.log("悬浮窗", "DEBUG",
-                "轮盘槽位（直径 ${settings.buttonDiameterDp}dp）：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size}")
+                "轮盘槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size}")
         }
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer

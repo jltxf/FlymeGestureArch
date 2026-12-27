@@ -2,6 +2,12 @@ package com.flyme.gesturearch
 
 import com.google.gson.annotations.SerializedName
 
+/**
+ * 辅助图标直径（dp），与 Flyme 原生六键图标对齐，固定不可调。
+ * 槽位几何使用独立的 56dp 布局格，与这个绘制尺寸解耦，避免尺寸变化导致内/外弧错位。
+ */
+const val ICON_DIAMETER_DP = 40
+
 /** 手势唤醒的左右侧，由 Tasker 脚本中 SystemGesture-BottomPressDetect 的 x 坐标判定 */
 enum class GestureSide(val display: String) {
     LEFT("左侧"),
@@ -87,8 +93,7 @@ data class AppSettings(
     var arcStartAngle: Float = -79.7f,        // 第 1 个菜单角度
     var arcEndAngle: Float = -10.6f,          // 第 6 个菜单角度
     var arcOffsetDp: Float = 0f,               // 相对标定原生弧的整体径向微调（dp，负=整体向内）
-    // 与 Flyme 原生六键图标尺寸对齐（约 40dp）；过大会挤出屏幕安全区、互相遮挡
-    var buttonDiameterDp: Int = 40,
+    // 图标直径统一由 ICON_DIAMETER_DP 常量决定（固定 40dp），不再持久化、不暴露设置项
     var iconPaddingDp: Int = 6,               // 参考 ActionConfig.iconPadding
     var backgroundAlpha: Int = 205,
     var animationDurationMs: Long = 0L,          // 0=即时显示/消失，可在设置里调淡入动画

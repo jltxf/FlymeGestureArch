@@ -82,14 +82,13 @@ object SettingsStore {
             save(cached)
             EventHub.log("设置", "INFO", "双弧布局已改为系统图标上下两侧分层（间距 1 个按钮格）")
         }
-        // V6：辅助图标默认尺寸过大（56dp/168px），与原生六键图标不一致且会挤出安全区
+        // V6：旧版辅助图标内边距过大；直径已改为固定常量 ICON_DIAMETER_DP，不再读写配置
         if (!prefs.getBoolean(KEY_ICON_SIZE_MIGRATED, false)) {
-            if (cached.buttonDiameterDp >= 50) cached.buttonDiameterDp = 40
             if (cached.iconPaddingDp >= 10) cached.iconPaddingDp = 6
             prefs.edit().putBoolean(KEY_ICON_SIZE_MIGRATED, true).apply()
             save(cached)
             EventHub.log("设置", "INFO",
-                "辅助图标尺寸已对齐系统手势图标：${cached.buttonDiameterDp}dp（旧 56dp 过大易挤掉内弧图标）")
+                "辅助图标直径固定 ${ICON_DIAMETER_DP}dp（对齐 Flyme 原生六键），已取消尺寸设置项")
         }
     }
 

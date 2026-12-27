@@ -315,7 +315,7 @@ class MainActivity : Activity() {
             "• ActivityManager: ... com.flyme.ACTION_STOP_ONE_HANDED from system → 有左右值时显示拱形按钮，随后清空左右值（Profile 82 / Task 83）\n" +
             "• 显示后延迟 400ms 启用「点击空白」监听；SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing 命中后关闭监听并收起全部按钮（Profile 84 / Task 64）\n" +
             "• 原 6 按钮坐标拟合圆心 (-67.4, 2193.4)、半径 673.7、角度 -79.7°~-10.6°（1080×2340）\n" +
-            "• 按钮动作类型、直径(55dp)、内边距、网格列数等参考 LumiaGG/GestureEVO", 12f))
+            "• 按钮动作类型、内边距、网格列数等参考 LumiaGG/GestureEVO；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
         box.addView(info)
     }
 
@@ -336,7 +336,7 @@ class MainActivity : Activity() {
             if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
         base.addView(label(this,
             "辅助图标以系统图标弧为中间基准，内弧在其下方、外弧在其上方，各隔 ${s.dualArcGapRings} 个固定布局格；" +
-                "槽位位置与图标直径无关，调图标大小只改变圆本身。校准只微调角度与基准半径，圆心沿用 Tasker 标定。", 12f))
+                "图标直径固定 ${ICON_DIAMETER_DP}dp（对齐系统图标），槽位位置由独立布局格决定。校准只微调角度与基准半径，圆心沿用 Tasker 标定。", 12f))
         base.addView(row(this,
             primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
                 ArcCalibrator.start { result ->
@@ -356,10 +356,6 @@ class MainActivity : Activity() {
         })
         base.addView(seekRow(this, "拱形径向偏移（负=内侧跟随）", s.arcOffsetDp.toInt(), -220, 120, " dp") {
             s.arcOffsetDp = it.toFloat(); SettingsStore.save()
-        })
-        base.addView(seekRow(this, "辅助图标直径（默认 40dp ≈ 系统图标，过大易被屏幕边缘挤掉）",
-            s.buttonDiameterDp, 28, 72, " dp") {
-            s.buttonDiameterDp = it; SettingsStore.save()
         })
         base.addView(seekRow(this, "背景不透明度", s.backgroundAlpha, 60, 255, "") {
             s.backgroundAlpha = it; SettingsStore.save()
