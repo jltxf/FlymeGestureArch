@@ -4,7 +4,7 @@ import com.google.gson.annotations.SerializedName
 
 /**
  * 辅助图标直径（dp），与 Flyme 原生六键图标对齐，固定不可调。
- * 槽位几何使用独立的 56dp 布局格，与这个绘制尺寸解耦，避免尺寸变化导致内/外弧错位。
+ * 同心环的半径步进与同环最小弦长都由这个尺寸加间隙决定，容量随半径递增。
  */
 const val ICON_DIAMETER_DP = 40
 
@@ -53,8 +53,8 @@ enum class ActionType(val display: String, val category: String) {
 
 /** 辅助手势槽位：inner=区域3（最多3个），outer=区域1（按 GestureEVO Ring 动态扩展） */
 enum class ArcZone(val display: String) {
-    INNER("内侧弧（最多 3 个）"),
-    OUTER("外侧弧（动态扩展）")
+    INNER("第 1 环（一级轮盘）"),
+    OUTER("外侧环（二级轮盘）")
 }
 
 data class QuickAction(
@@ -109,13 +109,10 @@ data class AppSettings(
     var closeSystemGestureMethod: String = "BACK", // BROADCAST_TAP / BROADCAST / TAP / BACK / NONE
     var openAppInSmallWindow: Boolean = true,      // 打开应用默认以 Flyme 小窗显示（logcat 实证 windowingMode=11）
     var smallWindowMode: Int = 11,                 // Flyme 私有小窗模式；11 被拒时回退标准 freeform=5
-    var plusMode: Boolean = true,                  // 空白 + 号逐步添加模式（初始内外弧各一个 +）
-    var innerMaxCount: Int = 3,                    // 区域3（内弧）最多 3 个图标
-    var outerMaxRings: Int = 4,                    // 区域1（外弧）最多扩 4 个半圆弧
-    var outerSweepAngle: Float = 0f,               // 外弧张角：0=跟随系统图标弧角度范围，另可 90/140
-    var dualArcGapRings: Float = 1.0f,              // 内/外弧相对原生按钮弧的间距（单位：固定布局格 56dp+10dp，不随图标直径变化）
-    var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp
-    var outerRadiusStep: Float = 1.3f,             // GestureEVO 每环半径步进 itemDiameter * 1.3
+    var plusMode: Boolean = true,                  // 轮盘组模式（在管理页逐步添加图标）
+    var outerMaxRings: Int = 4,                    // 同心圆环最多环数，第 1 环至少 6 个，往外容量递增
+    var dualArcGapRings: Float = 1.0f,             // 第 1 环相对系统图标弧的间距（单位：图标格 40dp+10dp）
+    var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp，同时作为环间/同环间隙
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
     var calibratedAtMs: Long = 0L,                 // 最近一次校准时间
     var calibratedNodeCount: Int = 0,              // 最近一次校准使用的原生按钮节点数
@@ -141,7 +138,7 @@ data class AppSettings(
     fun buttonsFor(side: GestureSide, zone: ArcZone): MutableList<QuickAction> =
         if (zone == ArcZone.INNER) innerButtons else outerButtons
 
-    /** 左右侧、所有前台应用统一使用同一套图标（内弧 + 外弧）；foregroundPackage 仅保留参数兼容 */
+    /** 左右侧、所有前台应用统一使用同一套图标（第 1 环 + 外侧环）；foregroundPackage 仅保留参数兼容 */
     fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> =
         buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
 

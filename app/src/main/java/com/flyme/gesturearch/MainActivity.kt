@@ -124,7 +124,7 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
-    /** 预览时点击＋号：悬浮窗用 SINGLE_TOP 复用已在栈顶的本页面，intent 必须在这里接管 */
+    /** 外部入口（快捷方式／动作设置）用 SINGLE_TOP 复用已在栈顶的本页面，intent 必须在这里接管 */
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -335,8 +335,8 @@ class MainActivity : Activity() {
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
             if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
         base.addView(label(this,
-            "辅助图标以系统图标弧为中间基准，内弧在其下方、外弧在其上方，各隔 ${s.dualArcGapRings} 个固定布局格；" +
-                "图标直径固定 ${ICON_DIAMETER_DP}dp（对齐系统图标），槽位位置由独立布局格决定。校准只微调角度与基准半径，圆心沿用 Tasker 标定。", 12f))
+            "辅助图标与系统六键弧共用圆心和角度范围，沿半径向外排成等距同心环；" +
+                "第 1 环相对系统弧外移 ${s.dualArcGapRings} 个图标格，越往外每环容量越大。图标直径固定 ${ICON_DIAMETER_DP}dp。校准只微调角度与基准半径，圆心沿用 Tasker 标定。", 12f))
         base.addView(row(this,
             primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
                 ArcCalibrator.start { result ->
@@ -402,29 +402,14 @@ class MainActivity : Activity() {
         base.addView(checkBox(this, "打开应用默认以 Flyme 小窗显示（windowingMode=11）", s.openAppInSmallWindow) {
             s.openAppInSmallWindow = it; SettingsStore.save()
         })
-        base.addView(checkBox(this, "空白 ＋ 号逐步添加模式（双弧动态布局）", s.plusMode) {
+        base.addView(checkBox(this, "轮盘组模式（同心圆环，跟随系统图标弧）", s.plusMode) {
             s.plusMode = it; SettingsStore.save(); switchTab(1)
         })
         if (s.plusMode) {
-            base.addView(seekRow(this, "区域3 内弧最多图标数", s.innerMaxCount, 1, 6, " 个") {
-                s.innerMaxCount = it; SettingsStore.save(); switchTab(1)
-            })
-            base.addView(seekRow(this, "区域1 外弧最多环数（填满扩下一环）", s.outerMaxRings, 1, 6, " 环") {
+            base.addView(seekRow(this, "同心圆环数（第 1 环至少 6 个，往外容量递增）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save(); switchTab(1)
             })
-            val sweepSpinner = spinner(this,
-                arrayOf("跟随系统图标弧（推荐，上下两边平行）", "象限弧 90°", "宽弧 140°"),
-                when { s.outerSweepAngle >= 115f -> 2; s.outerSweepAngle > 0f -> 1; else -> 0 })
-            sweepSpinner.setOnItemSelectedListener(object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
-                    s.outerSweepAngle = when (pos) { 1 -> 90f; 2 -> 140f; else -> 0f }
-                    SettingsStore.save()
-                }
-                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
-            })
-            base.addView(label(this, "区域1 外弧张角（填满当前环后向外扩下一环）", 12f))
-            base.addView(sweepSpinner)
-            base.addView(seekRow(this, "内/外弧相对系统图标间距（1.0 = 一个固定布局格，不随图标大小变化）",
+            base.addView(seekRow(this, "第 1 环相对系统图标弧间距（1.0 = 一个图标格）",
                 (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
                 s.dualArcGapRings = it / 10f; SettingsStore.save()
             })
@@ -445,12 +430,11 @@ class MainActivity : Activity() {
         box.addView(base)
 
         val (capW, capH) = OverlayController.screenSize(this)
-        val caps = ArcLayout.outerRingCapacities(s, capW, capH, resources.displayMetrics.density)
-        val outerCap = caps.sum()
+        val caps = ArcLayout.ringCapacities(s, capW, capH, resources.displayMetrics.density)
         val zoneCard = card(this, "轮盘组管理")
         zoneCard.addView(label(this,
-            "内弧最多 ${s.innerMaxCount} 个 · 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}；左右侧统一同一套图标，不区分前台应用。", 12f))
-        zoneCard.addView(label(this, "轮盘预览只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
+            "同心圆环共 ${caps.size} 环，每环容量 ${caps.joinToString(" + ")}（第 1 环 ≥6，往外递增）；左右侧统一同一套图标，不区分前台应用。", 12f))
+        zoneCard.addView(label(this, "实际使用与轮盘预览都只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
         zoneCard.addView(row(this,
             primaryButton(this, "轮盘组管理（轮盘 - 默认）") { WheelManagerPages.openHome(this) }
         ))

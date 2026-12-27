@@ -31,12 +31,7 @@ import kotlin.math.roundToInt
  * 所有窗口操作统一在主线程同步执行，避免残留与闪烁。
  */
 private data class OverlayWindow(val view: View, val lp: WindowManager.LayoutParams)
-private data class RenderItem(
-    val center: PointF,
-    val action: QuickAction?,
-    val slot: ArcLayout.Slot?,
-    val isPlus: Boolean
-)
+private data class RenderItem(val center: PointF, val action: QuickAction)
 
 object OverlayController {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -116,7 +111,7 @@ object OverlayController {
         val (hostContext, wm, windowType) = host
         val (screenW, screenH) = screenSize(hostContext)
         val density = hostContext.resources.displayMetrics.density
-        val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters, preview)
+        val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
         if (items.isEmpty()) return
         dismissInternal()
         lastSide = side
@@ -130,11 +125,7 @@ object OverlayController {
         // 先构建并添加全部窗口（先保持 INVISIBLE），全部成功后再统一显示，避免逐个窗口出现造成闪动
         val pending = ArrayList<OverlayWindow>()
         for (item in items) {
-            val btn = if (item.isPlus) {
-                buildPlusView(hostContext, item.slot, side, diameter, labelH, settings)
-            } else {
-                buildButtonView(hostContext, item.action!!, diameter, labelH, settings)
-            }
+            val btn = buildButtonView(hostContext, item.action, diameter, labelH, settings)
             btn.visibility = View.INVISIBLE
             val lp = WindowManager.LayoutParams(
                 winW, winH, windowType,
@@ -176,119 +167,42 @@ object OverlayController {
         }
         val channel = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             "悬浮窗权限" else "无障碍悬浮窗"
-        val plusCount = items.count { it.isPlus }
         EventHub.log("悬浮窗", "INFO",
-            "[$channel] 显示 ${side.display} 按钮 ×${items.size}（含 + 号 $plusCount），模式 ${settings.layoutMode}")
+            "[$channel] ${if (preview) "预览" else "显示"} ${side.display} 按钮 ×${items.size}（同心圆环，无＋号），模式 ${settings.layoutMode}")
     }
 
     private fun buildRenderItems(
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float,
-        fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?, preview: Boolean = false
+        fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?
     ): List<RenderItem> {
         if (!settings.plusMode) {
             val enabled = fallbackActions.filter { it.enabled }.take(settings.buttonCount)
             val positions = ArcLayout.computePositions(
                 settings, side, screenW, screenH, density, enabled.size, detectedCenters
             )
-            return enabled.mapIndexed { i, a ->
-                RenderItem(positions[i], a, null, false)
-            }
+            return enabled.mapIndexed { i, a -> RenderItem(positions[i], a) }
         }
-        // 「按应用区分轮盘组」已关闭：plusMode 下恒定使用统一的内/外弧按钮组
+        // 「按应用区分轮盘组」已关闭：恒定使用统一的一级/二级轮盘图标组
         val inner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
         val outer = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
-        // 轮盘组预览只显示已添加图标，不显示＋号入口（＋号入口移到轮盘组管理页）
+        // 实际显示与预览都只画已添加图标：＋号入口只在「轮盘组管理」页
         val slots = ArcLayout.computeDualArcSlots(
-            settings, side, screenW, screenH, density, inner.size, outer.size, includePlus = !preview
+            settings, side, screenW, screenH, density, inner.size, outer.size
         )
-        val shownInner = slots.count { it.zone == ArcZone.INNER && !it.isPlus }
-        val shownOuter = slots.count { it.zone == ArcZone.OUTER && !it.isPlus }
+        val shownInner = slots.count { it.zone == ArcZone.INNER }
+        val shownOuter = slots.count { it.zone == ArcZone.OUTER }
         if (shownInner < inner.size || shownOuter < outer.size) {
             EventHub.log("悬浮窗", "WARN",
-                "屏幕安全区不足：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size} 个可绘制，建议减少图标数量或调整内外弧间距")
+                "同心环槽位已满：一级 $shownInner/${inner.size}、二级 $shownOuter/${outer.size} 个可绘制，可减少图标或增加外环环数")
         } else {
             EventHub.log("悬浮窗", "DEBUG",
-                "轮盘槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size}")
+                "同心环槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：一级 $shownInner/${inner.size}、二级 $shownOuter/${outer.size}")
         }
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer
-            if (slot.isPlus) {
-                RenderItem(slot.center, null, slot, true)
-            } else {
-                val action = list.getOrNull(slot.actionIndex) ?: return@mapNotNull null
-                RenderItem(slot.center, action, slot, false)
-            }
+            val action = list.getOrNull(slot.actionIndex) ?: return@mapNotNull null
+            RenderItem(slot.center, action)
         }
-    }
-
-    private fun buildPlusView(
-        context: Context, slot: ArcLayout.Slot?, side: GestureSide,
-        diameter: Int, labelH: Int, settings: AppSettings
-    ): View {
-        val density = context.resources.displayMetrics.density
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.TRANSPARENT)
-            isClickable = true
-        }
-        val circle = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(diameter, diameter)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(220, 245, 235, 230))
-                setStroke((1.5f * density).roundToInt(), Color.argb(200, 180, 90, 80))
-            }
-        }
-        circle.addView(TextView(context).apply {
-            text = "＋"
-            textSize = minOf(26f, diameter / density * 0.46f)
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(160, 70, 60))
-        }, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER
-        ))
-        container.addView(circle)
-        if (labelH > 0) {
-            container.addView(TextView(context).apply {
-                text = "添加"
-                textSize = 10f
-                gravity = Gravity.CENTER_HORIZONTAL
-                setTextColor(Color.WHITE)
-                setShadowLayer(2f, 0f, 1f, Color.BLACK)
-                maxLines = 1
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, labelH))
-        }
-        container.setOnTouchListener { _, ev ->
-            when (ev.action) {
-                android.view.MotionEvent.ACTION_DOWN -> {
-                    buttonPressed = true
-                    lastButtonDownMs = System.currentTimeMillis()
-                }
-                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                    val downAt = lastButtonDownMs
-                    mainHandler.postDelayed({
-                        if (lastButtonDownMs == downAt) buttonPressed = false
-                    }, 150)
-                }
-            }
-            false
-        }
-        container.setOnClickListener {
-            GestureCoordinator.onActionClicked("添加图标")
-            val intent = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                putExtra("edit_zone", (slot?.zone ?: ArcZone.INNER).name)
-                putExtra("edit_side", side.name)
-                putExtra("edit_index", slot?.actionIndex ?: 0)
-                putExtra("edit_create", true)
-            }
-            EventHub.log("悬浮窗", "INFO",
-                "＋号 -> 打开动作设置（${slot?.zone?.display ?: ArcZone.INNER.display}，位置 ${slot?.actionIndex ?: 0}）")
-            runCatching { context.startActivity(intent) }
-                .onFailure { EventHub.log("悬浮窗", "ERROR", "打开动作设置失败：${it.message}") }
-        }
-        return container
     }
 
     /** 默认立即移除全部按钮窗口，窗口操作统一在主线程执行 */

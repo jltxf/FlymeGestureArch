@@ -18,6 +18,7 @@ object SettingsStore {
     private const val KEY_UNIFIED_MIGRATED = "unified_icons_v4"
     private const val KEY_DUAL_ARC_MIGRATED = "dual_arc_v5"
     private const val KEY_ICON_SIZE_MIGRATED = "icon_size_v6"
+    private const val KEY_RING_MIGRATED = "concentric_rings_v7"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -49,12 +50,10 @@ object SettingsStore {
             prefs.edit().putBoolean(KEY_LOGIC_MIGRATED, true).apply()
             save(cached)
         }
-        // V3：改为「空白 + 号逐步添加」双弧布局（内弧最多 3，外弧按 GestureEVO Ring 动态扩展）
+        // V3：改为「逐步添加图标」的轮盘组模式，容量按环动态扩展
         if (!prefs.getBoolean(KEY_PLUS_MIGRATED, false)) {
             cached.plusMode = true
-            cached.innerMaxCount = 3
             cached.outerMaxRings = 4
-            cached.outerSweepAngle = 90f
             cached.innerButtons.clear()
             cached.outerButtons.clear()
             cached.legacyInnerRightButtons.clear()
@@ -72,15 +71,14 @@ object SettingsStore {
             EventHub.log("设置", "INFO",
                 "左右图标已统一为一套：内弧 ${cached.innerButtons.size} 个 / 外弧 ${cached.outerButtons.size} 个")
         }
-        // V5：双弧改为以原生按钮弧为中间基准分层，角度默认跟随系统图标弧
+        // V5：以系统六键弧为基准的同心圆环布局，角度窗口始终跟随系统图标弧
         if (!prefs.getBoolean(KEY_DUAL_ARC_MIGRATED, false)) {
-            if (cached.outerSweepAngle == 90f) cached.outerSweepAngle = 0f
-            // 旧版 -18dp 是「内弧贴着原生弧」的模板偏移，分层布局会让两侧不对称
+            // 旧版 -18dp 是「内弧贴着原生弧」的模板偏移，同心环布局下会让弧线偏离系统图标
             if (cached.arcOffsetDp == -18f) cached.arcOffsetDp = 0f
             cached.dualArcGapRings = 1.0f
             prefs.edit().putBoolean(KEY_DUAL_ARC_MIGRATED, true).apply()
             save(cached)
-            EventHub.log("设置", "INFO", "双弧布局已改为系统图标上下两侧分层（间距 1 个按钮格）")
+            EventHub.log("设置", "INFO", "轮盘布局已改为跟随系统图标弧的同心圆环（首环至少 6 个）")
         }
         // V6：旧版辅助图标内边距过大；直径已改为固定常量 ICON_DIAMETER_DP，不再读写配置
         if (!prefs.getBoolean(KEY_ICON_SIZE_MIGRATED, false)) {
@@ -89,6 +87,20 @@ object SettingsStore {
             save(cached)
             EventHub.log("设置", "INFO",
                 "辅助图标直径固定 ${ICON_DIAMETER_DP}dp（对齐 Flyme 原生六键），已取消尺寸设置项")
+        }
+        // V7：旧版一级轮盘最多 3 个图标，同心圆环第 1 环至少 6 个；从二级轮盘前部顺次补齐，
+        // 保持原有图标顺序不变，覆盖安装后第一环就能看到成排的同心弧图标。
+        if (!prefs.getBoolean(KEY_RING_MIGRATED, false)) {
+            val dm = context.resources.displayMetrics
+            val caps = ArcLayout.ringCapacities(cached, dm.widthPixels, dm.heightPixels, dm.density)
+            val firstCap = (caps.firstOrNull() ?: 6).coerceAtMost(12)
+            while (cached.innerButtons.size < firstCap && cached.outerButtons.isNotEmpty()) {
+                cached.innerButtons.add(cached.outerButtons.removeAt(0))
+            }
+            prefs.edit().putBoolean(KEY_RING_MIGRATED, true).apply()
+            save(cached)
+            EventHub.log("设置", "INFO",
+                "同心圆环布局：第 1 环 ${cached.innerButtons.size}/$firstCap 个，外侧 ${caps.drop(1).joinToString("+")} 个槽位")
         }
     }
 

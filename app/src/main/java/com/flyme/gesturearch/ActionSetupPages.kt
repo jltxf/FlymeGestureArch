@@ -103,12 +103,13 @@ object ActionSetupPages {
         val settings = SettingsStore.get()
         val list = settings.buttonsFor(side, zone)
         val (sw, sh) = OverlayController.screenSize(activity)
-        val caps = ArcLayout.outerRingCapacities(
+        val rings = ArcLayout.ringCapacities(
             settings, sw, sh, activity.resources.displayMetrics.density
         )
-        val limit = if (zone == ArcZone.INNER) settings.innerMaxCount else caps.sum()
+        val outerCaps = rings.drop(1)
+        val limit = if (zone == ArcZone.INNER) (rings.firstOrNull() ?: 6) else outerCaps.sum()
         box.addView(hint(activity,
-            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "区域3 最多 $limit 个" else "区域1 按 GestureEVO 环容量动态扩展：${caps.joinToString("+")}（${caps.size} 环）"}"
+            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "同心圆第 1 环最多 $limit 个（至少 6 个）" else "外侧 ${outerCaps.size} 环容量 ${outerCaps.joinToString(" + ")}，随半径递增"}"
         ))
         val card = tile(activity, "已添加的动作（${list.size}）")
         list.forEachIndexed { idx, action ->
