@@ -286,7 +286,10 @@ object OverlayController {
                 putExtra("edit_zone", (slot?.zone ?: ArcZone.INNER).name)
                 putExtra("edit_side", side.name)
                 putExtra("edit_index", slot?.actionIndex ?: 0)
+                putExtra("edit_create", true)
             }
+            EventHub.log("悬浮窗", "INFO",
+                "＋号 -> 打开动作设置（${slot?.zone?.display ?: ArcZone.INNER.display}，位置 ${slot?.actionIndex ?: 0}）")
             runCatching { context.startActivity(intent) }
                 .onFailure { EventHub.log("悬浮窗", "ERROR", "打开动作设置失败：${it.message}") }
         }

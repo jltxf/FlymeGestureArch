@@ -118,6 +118,13 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
+    /** 预览时点击＋号：悬浮窗用 SINGLE_TOP 复用已在栈顶的本页面，intent 必须在这里接管 */
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleEditIntent(intent)
+    }
+
     private fun handleEditIntent(intent: Intent?) {
         if (intent?.getBooleanExtra("side_app_index", false) == true) {
             showSideAppIndex()
@@ -128,8 +135,11 @@ class MainActivity : Activity() {
         val index = intent.getIntExtra("edit_index", -1)
         val z = runCatching { ArcZone.valueOf(zone) }.getOrNull() ?: return
         val s = runCatching { GestureSide.valueOf(side) }.getOrNull() ?: GestureSide.LEFT
-        val create = index >= SettingsStore.get().buttonsFor(s, z).size
-        ActionSetupPages.openActionSetup(this, s, z, index.coerceAtLeast(0), create)
+        // ＋号显式标记新增，并统一把插入位置设为列表末尾，避免禁用图标/应用专属组造成索引错位
+        val list = SettingsStore.get().buttonsFor(s, z)
+        val create = intent?.getBooleanExtra("edit_create", false) == true || index >= list.size
+        val targetIndex = if (create) list.size else index.coerceAtLeast(0)
+        ActionSetupPages.openActionSetup(this, s, z, targetIndex, create)
     }
 
     private fun showSideAppIndex() {
@@ -176,7 +186,7 @@ class MainActivity : Activity() {
 
     private fun renderTabs() {
         tabsBar.removeAllViews()
-        val tabs = arrayOf("权限与状态", "拱形与按钮", "日志规则", "实时日志")
+        val tabs = arrayOf("权限与状态", "轮盘组", "日志规则", "实时日志")
         tabs.forEachIndexed { idx, name ->
             val btn = Button(this).apply {
                 text = name
@@ -266,11 +276,6 @@ class MainActivity : Activity() {
                 handler.postDelayed({ refreshStatus() }, 400L)
             }
         )
-        val row3 = row(this,
-            primaryButton(this, "预览左侧拱形") { ensureAccessibilityForPreview(GestureSide.LEFT) },
-            primaryButton(this, "预览右侧拱形") { ensureAccessibilityForPreview(GestureSide.RIGHT) },
-            primaryButton(this, "收起按钮") { OverlayController.dismiss() }
-        )
         val row4 = row(this,
             primaryButton(this, "开启无障碍（可选回退）") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -287,7 +292,6 @@ class MainActivity : Activity() {
         )
         card.addView(row1)
         card.addView(row2)
-        card.addView(row3)
         card.addView(row4)
         box.addView(card)
 
@@ -308,7 +312,7 @@ class MainActivity : Activity() {
 
     private fun buildConfigTab(box: LinearLayout) {
         val s = SettingsStore.get()
-        val base = card(this, "主开关与拱形几何")
+        val base = card(this, "主开关与轮盘组几何")
         val (sw, sh) = OverlayController.screenSize(this)
         val geo = ArcLayout.defaultGeometry(s, sw, sh)
         base.addView(label(this,
@@ -434,13 +438,19 @@ class MainActivity : Activity() {
         )
         val outerCap = caps.sum()
         val zoneCard = card(this,
-            "图标区域管理（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
+            "编辑轮盘组（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
         )
-        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，只按当前侧别镜像拱形位置；初始均为空白，各显示一个＋号。点击＋号进入「动作设置」→「选择要触发的事件」，配置参考 GestureEVO。", 12f))
+        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，只按当前侧别镜像轮盘位置；初始均为空白，各显示一个＋号。", 12f))
+        zoneCard.addView(label(this, "点预览后在屏幕上直接点＋号，即可跳转到「动作设置」→「选择要触发的事件」添加图标；配置参考 GestureEVO。", 12f))
+        zoneCard.addView(row(this,
+            primaryButton(this, "预览左侧轮盘") { ensureAccessibilityForPreview(GestureSide.LEFT) },
+            primaryButton(this, "预览右侧轮盘") { ensureAccessibilityForPreview(GestureSide.RIGHT) },
+            primaryButton(this, "收起预览") { OverlayController.dismiss() }
+        ))
         for (zone in listOf(ArcZone.INNER, ArcZone.OUTER)) {
             val list = s.buttonsFor(GestureSide.LEFT, zone)
             zoneCard.addView(row(this,
-                label(this, "统一按钮组 · ${zone.display}（${list.size} 个）", 12f).apply {
+                label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 12f).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 },
                 Button(this).apply {
@@ -468,7 +478,7 @@ class MainActivity : Activity() {
         ))
         box.addView(zoneCard)
 
-        val overrideCard = card(this, "按应用区分按钮组（对应 Tasker 包名判断）")
+        val overrideCard = card(this, "按应用区分轮盘组（对应 Tasker 包名判断）")
         overrideCard.addView(label(this, "已配置 ${s.appOverrides.size} 个应用覆盖规则；当某应用位于前台时优先使用其专属按钮组，左右侧仍是同一套。", 12f))
         s.appOverrides.keys.toList().forEach { pkg ->
             val row = row(this,
