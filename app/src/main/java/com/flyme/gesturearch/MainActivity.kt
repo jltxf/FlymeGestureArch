@@ -428,43 +428,40 @@ class MainActivity : Activity() {
         val zoneCard = card(this,
             "图标区域管理（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
         )
-        zoneCard.addView(label(this, "初始均为空白，各显示一个＋号；点击＋号进入「动作设置」→「选择要触发的事件」，配置参考 GestureEVO。", 12f))
-        for (side in listOf(GestureSide.LEFT, GestureSide.RIGHT)) {
-            for (zone in listOf(ArcZone.INNER, ArcZone.OUTER)) {
-                val list = s.buttonsFor(side, zone)
-                zoneCard.addView(row(this,
-                    label(this, "${side.display} · ${zone.display}（${list.size} 个）", 12f).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    },
-                    Button(this).apply {
-                        text = "管理"; textSize = 11f
-                        setOnClickListener { ActionSetupPages.openZoneManager(this@MainActivity, side, zone) }
-                    },
-                    Button(this).apply {
-                        text = "＋添加"; textSize = 11f
-                        setOnClickListener {
-                            ActionSetupPages.openActionSetup(this@MainActivity, side, zone, list.size, true)
-                        }
+        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，只按当前侧别镜像拱形位置；初始均为空白，各显示一个＋号。点击＋号进入「动作设置」→「选择要触发的事件」，配置参考 GestureEVO。", 12f))
+        for (zone in listOf(ArcZone.INNER, ArcZone.OUTER)) {
+            val list = s.buttonsFor(GestureSide.LEFT, zone)
+            zoneCard.addView(row(this,
+                label(this, "统一按钮组 · ${zone.display}（${list.size} 个）", 12f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                },
+                Button(this).apply {
+                    text = "管理"; textSize = 11f
+                    setOnClickListener { ActionSetupPages.openZoneManager(this@MainActivity, GestureSide.LEFT, zone) }
+                },
+                Button(this).apply {
+                    text = "＋添加"; textSize = 11f
+                    setOnClickListener {
+                        ActionSetupPages.openActionSetup(this@MainActivity, GestureSide.LEFT, zone, list.size, true)
                     }
-                ))
-            }
+                }
+            ))
         }
         zoneCard.addView(row(this,
             primaryButton(this, "恢复示例按钮") {
-                s.innerLeftButtons.addAll(AppSettings.exampleButtons().take(2))
-                s.outerLeftButtons.addAll(AppSettings.exampleButtons().take(2))
+                s.innerButtons.addAll(AppSettings.exampleButtons().take(2))
+                s.outerButtons.addAll(AppSettings.exampleButtons().take(2))
                 SettingsStore.save(); switchTab(1)
             },
             primaryButton(this, "清空全部图标") {
-                s.innerLeftButtons.clear(); s.outerLeftButtons.clear()
-                s.innerRightButtons.clear(); s.outerRightButtons.clear()
+                s.innerButtons.clear(); s.outerButtons.clear()
                 SettingsStore.save(); switchTab(1)
             }
         ))
         box.addView(zoneCard)
 
         val overrideCard = card(this, "按应用区分按钮组（对应 Tasker 包名判断）")
-        overrideCard.addView(label(this, "已配置 ${s.appOverrides.size} 个应用覆盖规则；当某应用位于前台时优先使用其专属按钮组。", 12f))
+        overrideCard.addView(label(this, "已配置 ${s.appOverrides.size} 个应用覆盖规则；当某应用位于前台时优先使用其专属按钮组，左右侧仍是同一套。", 12f))
         s.appOverrides.keys.toList().forEach { pkg ->
             val row = row(this,
                 label(this, pkg, 12f).apply {
@@ -538,8 +535,8 @@ class MainActivity : Activity() {
             addView(box)
         }
         box.addView(checkBox(this, "启用 $pkg 专属规则", ov.enabled) { ov.enabled = it; SettingsStore.save() })
-        box.addView(ButtonEditor.buildListEditor(this, "左侧专属按钮", ov.leftButtons) { SettingsStore.save() })
-        box.addView(ButtonEditor.buildListEditor(this, "右侧专属按钮", ov.rightButtons) { SettingsStore.save() })
+        box.addView(label(this, "该应用在前台时，左右侧系统手势都显示这一套图标。", 12f))
+        box.addView(ButtonEditor.buildListEditor(this, "应用专属按钮（左右统一）", ov.buttons) { SettingsStore.save() })
         AlertDialog.Builder(this).setTitle("编辑 $pkg").setView(scroll)
             .setPositiveButton("完成") { _, _ -> SettingsStore.save(); switchTab(1) }.show()
     }
@@ -675,9 +672,8 @@ class MainActivity : Activity() {
 
     private fun testSmallWindowLaunch() {
         val s = SettingsStore.get()
-        val allButtons = listOf(
-            s.innerLeftButtons, s.outerLeftButtons, s.innerRightButtons, s.outerRightButtons
-        ).flatten()
+        val allButtons = s.innerButtons + s.outerButtons +
+            s.appOverrides.values.flatMap { it.buttons }
         val pkg = allButtons.firstOrNull {
             it.type == ActionType.OPEN_APP || it.type == ActionType.OPEN_APP_SMALL_WINDOW
         }?.value?.takeIf { it.contains('.') } ?: "com.tencent.mm"

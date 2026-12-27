@@ -98,7 +98,7 @@ object ActionSetupPages {
 
     /** 区域管理页：列出当前区域的图标，支持编辑/删除/排序/新增 */
     fun openZoneManager(activity: MainActivity, side: GestureSide, zone: ArcZone) {
-        val (scroll, box) = page(activity, "${side.display} · ${zone.display}")
+        val (scroll, box) = page(activity, "统一按钮组 · ${zone.display}")
         val settings = SettingsStore.get()
         val list = settings.buttonsFor(side, zone)
         val caps = ArcLayout.outerRingCapacities(
@@ -173,7 +173,7 @@ object ActionSetupPages {
         val draft = existing ?: (list.getOrNull(index)?.copyAction() ?: QuickAction())
 
         val (scroll, box) = page(activity, "动作设置")
-        box.addView(hint(activity, "${side.display} · ${zone.display} · ${if (create) "新增图标" else "编辑第 ${index + 1} 个图标"}"))
+        box.addView(hint(activity, "统一按钮组（左右同套） · ${zone.display} · ${if (create) "新增图标" else "编辑第 ${index + 1} 个图标"}"))
 
         // 更换动作图标
         val iconCard = tile(activity, "更换动作图标")

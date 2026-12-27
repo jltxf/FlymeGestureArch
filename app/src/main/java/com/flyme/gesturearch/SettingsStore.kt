@@ -15,6 +15,7 @@ object SettingsStore {
     private const val KEY_FOLLOW_MIGRATED = "follow_migrated_v1"
     private const val KEY_LOGIC_MIGRATED = "log_only_logic_v2"
     private const val KEY_PLUS_MIGRATED = "plus_mode_v3"
+    private const val KEY_UNIFIED_MIGRATED = "unified_icons_v4"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -52,13 +53,33 @@ object SettingsStore {
             cached.innerMaxCount = 3
             cached.outerMaxRings = 4
             cached.outerSweepAngle = 90f
-            cached.innerLeftButtons.clear()
-            cached.outerLeftButtons.clear()
-            cached.innerRightButtons.clear()
-            cached.outerRightButtons.clear()
+            cached.innerButtons.clear()
+            cached.outerButtons.clear()
+            cached.legacyInnerRightButtons.clear()
+            cached.legacyOuterRightButtons.clear()
             prefs.edit().putBoolean(KEY_PLUS_MIGRATED, true).apply()
             save(cached)
         }
+        // V4：左右侧系统手势统一使用同一套图标，把旧版右侧配置合并到统一列表
+        if (!prefs.getBoolean(KEY_UNIFIED_MIGRATED, false)) {
+            mergeLegacySide(cached.innerButtons, cached.legacyInnerRightButtons)
+            mergeLegacySide(cached.outerButtons, cached.legacyOuterRightButtons)
+            cached.appOverrides.values.forEach { mergeLegacySide(it.buttons, it.legacyRightButtons) }
+            prefs.edit().putBoolean(KEY_UNIFIED_MIGRATED, true).apply()
+            save(cached)
+            EventHub.log("设置", "INFO",
+                "左右图标已统一为一套：内弧 ${cached.innerButtons.size} 个 / 外弧 ${cached.outerButtons.size} 个")
+        }
+    }
+
+    /** 合并旧版右侧按钮组：统一列表为空或右侧更完整时采用右侧，随后清空旧列表 */
+    private fun mergeLegacySide(unified: MutableList<QuickAction>, legacy: MutableList<QuickAction>) {
+        if (legacy.isEmpty()) return
+        if (unified.isEmpty() || legacy.size > unified.size) {
+            unified.clear()
+            unified.addAll(legacy.map { it.copyAction() })
+        }
+        legacy.clear()
     }
 
     fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -118,6 +139,10 @@ object SettingsStore {
         val incoming = JsonParser.parseString(json) as? JsonObject ?: return false
         mergeMissing(defaults, incoming)
         val parsed = gson.fromJson(defaults, AppSettings::class.java) ?: return false
+        // 导入旧版配置时同样把右侧按钮组合并到统一列表
+        mergeLegacySide(parsed.innerButtons, parsed.legacyInnerRightButtons)
+        mergeLegacySide(parsed.outerButtons, parsed.legacyOuterRightButtons)
+        parsed.appOverrides.values.forEach { mergeLegacySide(it.buttons, it.legacyRightButtons) }
         save(parsed)
         true
     } catch (e: Exception) {

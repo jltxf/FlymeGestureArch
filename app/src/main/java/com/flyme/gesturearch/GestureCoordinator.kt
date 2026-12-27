@@ -119,8 +119,9 @@ object GestureCoordinator {
             return
         }
         val actions = settings.buttonsFor(s, foregroundPackage)
-        if (actions.none { it.enabled }) {
-            EventHub.log("手势", "DEBUG", "收到显示广播，但${s.display}没有启用的按钮")
+        // plusMode 下没有已配置动作也要显示：OverlayController 会生成内/外弧的＋号入口
+        if (actions.none { it.enabled } && !settings.plusMode) {
+            EventHub.log("手势", "DEBUG", "收到显示广播，但统一按钮组没有启用的按钮")
             clearSide()
             return
         }
@@ -135,7 +136,8 @@ object GestureCoordinator {
         ArcCalibrator.onPanelShown()
         shownAtMs = System.currentTimeMillis()
         val visibleCount = actions.count { it.enabled }.coerceAtMost(settings.buttonCount)
-        EventHub.log("手势", "INFO", "ACTION_STOP_ONE_HANDED -> 显示${s.display} 拱形按钮 ×$visibleCount")
+        EventHub.log("手势", "INFO",
+            "ACTION_STOP_ONE_HANDED -> 显示${s.display} 统一按钮组 ×$visibleCount${if (settings.plusMode) "（另有＋号入口）" else ""}")
         // Tasker Task 83 末尾清除 %S_手势增强_左右值
         clearSide()
         // Tasker Task 18：等待 400ms 再启用「手势增强_点击空白处理」Profile

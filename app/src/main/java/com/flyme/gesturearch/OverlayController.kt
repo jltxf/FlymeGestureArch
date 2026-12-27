@@ -120,7 +120,7 @@ object OverlayController {
         if (items.isEmpty()) return
         val pkg = GestureCoordinator.foregroundPackage
         if (pkg != null && settings.appOverrides[pkg]?.enabled == true) {
-            EventHub.log("悬浮窗", "INFO", "前台应用 $pkg：${side.display}使用应用专属按钮组")
+            EventHub.log("悬浮窗", "INFO", "前台应用 $pkg：使用统一应用专属按钮组（${side.display}镜像布局）")
         }
         dismissInternal()
         lastSide = side

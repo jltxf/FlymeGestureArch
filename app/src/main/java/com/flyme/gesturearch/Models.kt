@@ -1,5 +1,7 @@
 package com.flyme.gesturearch
 
+import com.google.gson.annotations.SerializedName
+
 /** 手势唤醒的左右侧，由 Tasker 脚本中 SystemGesture-BottomPressDetect 的 x 坐标判定 */
 enum class GestureSide(val display: String) {
     LEFT("左侧"),
@@ -65,12 +67,13 @@ data class QuickAction(
     )
 }
 
-/** 按前台应用包名覆盖左右按钮（对应 Tasker 中「通过包名判断，执行显示该应用特定的按钮」） */
+/** 按前台应用包名覆盖统一按钮组（对应 Tasker 中「通过包名判断，执行显示该应用特定的按钮」） */
 data class AppOverride(
     var packageName: String = "",
     var enabled: Boolean = true,
-    var leftButtons: MutableList<QuickAction> = mutableListOf(),
-    var rightButtons: MutableList<QuickAction> = mutableListOf()
+    // 沿用旧 JSON 键 leftButtons 作为统一列表，保证旧配置导入/覆盖安装不丢图标
+    @SerializedName("leftButtons") var buttons: MutableList<QuickAction> = mutableListOf(),
+    @SerializedName("rightButtons") var legacyRightButtons: MutableList<QuickAction> = mutableListOf()
 )
 
 data class AppSettings(
@@ -116,26 +119,22 @@ data class AppSettings(
     var logMsgStop: String = "Sending non-protected broadcast com.flyme.ACTION_STOP_ONE_HANDED from system",
     var logTagBlank: String = "SystemGesture-MzPhoneWindowManager",
     var logMsgBlank: String = "interceptMotionBeforeQueueing",
-    var innerLeftButtons: MutableList<QuickAction> = mutableListOf(),
-    var outerLeftButtons: MutableList<QuickAction> = mutableListOf(),
-    var innerRightButtons: MutableList<QuickAction> = mutableListOf(),
-    var outerRightButtons: MutableList<QuickAction> = mutableListOf(),
+    // 左右统一同一套图标：side 只用于拱形镜像定位，不再区分按钮组。
+    // 沿用旧 JSON 键（innerLeftButtons / outerLeftButtons）保证旧配置导入不丢图标
+    @SerializedName("innerLeftButtons") var innerButtons: MutableList<QuickAction> = mutableListOf(),
+    @SerializedName("outerLeftButtons") var outerButtons: MutableList<QuickAction> = mutableListOf(),
+    // 旧版右侧配置，只在覆盖安装合并时读取一次
+    @SerializedName("innerRightButtons") var legacyInnerRightButtons: MutableList<QuickAction> = mutableListOf(),
+    @SerializedName("outerRightButtons") var legacyOuterRightButtons: MutableList<QuickAction> = mutableListOf(),
     var appOverrides: MutableMap<String, AppOverride> = mutableMapOf()
 ) {
-    fun buttonsFor(side: GestureSide, zone: ArcZone): MutableList<QuickAction> = when {
-        side == GestureSide.LEFT && zone == ArcZone.INNER -> innerLeftButtons
-        side == GestureSide.LEFT -> outerLeftButtons
-        zone == ArcZone.INNER -> innerRightButtons
-        else -> outerRightButtons
-    }
+    fun buttonsFor(side: GestureSide, zone: ArcZone): MutableList<QuickAction> =
+        if (zone == ArcZone.INNER) innerButtons else outerButtons
 
-    /** 优先按前台应用专属按钮组；没有专属配置时才用四个默认区域合并 */
+    /** 优先按前台应用专属按钮组；没有专属配置时才用统一的内外弧合并 */
     fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> {
         val override = foregroundPackage?.let { appOverrides[it] }
-        if (override != null && override.enabled) {
-            val list = if (side == GestureSide.LEFT) override.leftButtons else override.rightButtons
-            if (list.isNotEmpty()) return list
-        }
+        if (override != null && override.enabled && override.buttons.isNotEmpty()) return override.buttons
         return buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
     }
 
