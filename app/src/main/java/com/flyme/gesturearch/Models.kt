@@ -93,7 +93,6 @@ data class AppSettings(
     var sideThresholdRatio: Float = 0.463f,   // 对应 Tasker 脚本 x<500 / 1080
     var sideTtlMs: Long = 180_000L,           // 参考 Tasker 全局左右值 3 分钟
     var closeOnBlankTouch: Boolean = true,    // 点击空白时同步关闭增强按钮
-    var showLabels: Boolean = true,
     var logBuffers: String = "main,system,crash,events,kernel",
     var logLooseMatch: Boolean = true,        // 宽松匹配：兼容不同 Flyme 版本的 SystemGesture 日志格式
     var autoHideMs: Long = 0L,                // 0=不自动超时，完全跟随 Flyme 原生手势面板存活；>0 时作为兜底
@@ -130,8 +129,13 @@ data class AppSettings(
         else -> outerRightButtons
     }
 
-    /** 兼容旧版按钮配置（迁移时会自动拆分到内/外弧） */
+    /** 优先按前台应用专属按钮组；没有专属配置时才用四个默认区域合并 */
     fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> {
+        val override = foregroundPackage?.let { appOverrides[it] }
+        if (override != null && override.enabled) {
+            val list = if (side == GestureSide.LEFT) override.leftButtons else override.rightButtons
+            if (list.isNotEmpty()) return list
+        }
         return buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
     }
 

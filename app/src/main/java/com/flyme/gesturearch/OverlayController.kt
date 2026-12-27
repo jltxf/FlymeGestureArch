@@ -118,13 +118,17 @@ object OverlayController {
         val density = hostContext.resources.displayMetrics.density
         val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
         if (items.isEmpty()) return
+        val pkg = GestureCoordinator.foregroundPackage
+        if (pkg != null && settings.appOverrides[pkg]?.enabled == true) {
+            EventHub.log("悬浮窗", "INFO", "前台应用 $pkg：${side.display}使用应用专属按钮组")
+        }
         dismissInternal()
         lastSide = side
         lastWm = wm
         lastWindowType = windowType
         val diameter = (settings.buttonDiameterDp * density).roundToInt()
         val winW = diameter + (16f * density).roundToInt()
-        val labelH = if (settings.showLabels) (28f * density).roundToInt() else 0
+        val labelH = 0   // 辅助按钮固定只显示图标，不再提供文字标签选项
         val winH = diameter + labelH + (8f * density).roundToInt()
 
         // 先构建并添加全部窗口（先保持 INVISIBLE），全部成功后再统一显示，避免逐个窗口出现造成闪动
@@ -194,8 +198,20 @@ object OverlayController {
                 RenderItem(positions[i], a, null, false)
             }
         }
-        val inner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
-        val outer = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
+        val defaultInner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
+        val defaultOuter = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
+        // 命中前台应用专属按钮组时，按其顺序依次填充区域3（内弧）与区域1（外弧）槽位
+        val overridden = fallbackActions.isNotEmpty() && fallbackActions != defaultInner + defaultOuter
+        val inner: List<QuickAction>
+        val outer: List<QuickAction>
+        if (overridden) {
+            val innerMax = settings.innerMaxCount.coerceIn(1, 6)
+            inner = fallbackActions.take(innerMax)
+            outer = fallbackActions.drop(innerMax)
+        } else {
+            inner = defaultInner
+            outer = defaultOuter
+        }
         val slots = ArcLayout.computeDualArcSlots(
             settings, side, screenW, screenH, density, inner.size, outer.size
         )

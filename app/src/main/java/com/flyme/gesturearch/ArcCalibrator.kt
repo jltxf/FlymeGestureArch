@@ -175,22 +175,23 @@ object ArcCalibrator {
         s.calibratedAtMs = System.currentTimeMillis()
         s.calibratedNodeCount = fit.pointCount
         SettingsStore.save()
-        // 已显示的按钮按旧几何绘制，按新几何立即重绘
-        val showingSide = OverlayController.lastSide
+        // 已显示的是旧几何按钮：收起即可，避免预览窗口在离开手势后残留覆盖其它界面。
+        // 下次唤出手势由日志主链路按新几何正常显示。
         if (OverlayController.isShowing) {
             OverlayController.dismiss(immediate = true)
-            if (showingSide != null) GestureCoordinator.previewSide(showingSide)
+            EventHub.log("校准", "INFO", "已收起旧几何按钮，下次唤出手势按校准结果绘制")
         }
         val msg = "$source ${fit.mode}校准完成：${fit.pointCount} 个原生按钮，" +
             "圆心 (${fit.geometry.cx.roundToInt()}, ${fit.geometry.cy.roundToInt()}) " +
             "→ (${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)})，" +
             "基准半径 ${fit.geometry.radius.roundToInt()}px → 比例 ${s.arcRadiusRatio.toString().take(7)}" +
             "（原 ${old.radius.roundToInt()}px），角度 ${fit.geometry.startAngle.roundToInt()}°~${fit.geometry.endAngle.roundToInt()}°，" +
-            "最大偏差 ${fit.maxResidualPx.roundToInt()}px"
+            "最大偏差 ${fit.maxResidualPx.roundToInt()}px" +
+            if (fit.mode.startsWith("先验校验")) "（实测点不足以改进标定，几何参数保持不变）" else ""
         EventHub.log("校准", "INFO", msg)
         armed = false
         lastStatus = msg
-        CalibrationBanner.show("✓ 校准成功：${fit.pointCount}点 · 半径 ${fit.geometry.radius.roundToInt()}px · 最大偏差 ${fit.maxResidualPx.roundToInt()}px",
+        CalibrationBanner.show("✓ ${fit.mode}：${fit.pointCount}点 · 最大偏差 ${fit.maxResidualPx.roundToInt()}px · 下次唤出手势生效",
             success = true, autoHideMs = 4_000L)
         val result = Result(true, msg, fit.pointCount)
         mainHandler.post {

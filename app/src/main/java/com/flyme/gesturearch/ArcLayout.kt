@@ -287,13 +287,21 @@ object ArcLayout {
             return PriorFitResult(ArcGeometry(free.first, free.second, free.third, a0, a1),
                 inliers.size, residual, "自由拟合")
         }
+        // 4~6 个点常只是弧的一段，用局部角度覆盖全局角度会把整条弧挤偏；
+        // 只有采到足够多的点、跨度接近标定弧且偏差很小时才允许微调角度。
         val angles = inliers.map { Math.toDegrees(atan2Safe(it.y - prior.cy, it.x - prior.cx)).toFloat() }
         val a0 = angles.minOrNull() ?: return null
         val a1 = angles.maxOrNull() ?: return null
-        return PriorFitResult(
-            ArcGeometry(prior.cx, prior.cy, prior.radius, a0, a1),
-            inliers.size, maxDev, "先验约束（Tasker 六点标定）"
-        )
+        val priorSpan = prior.endAngle - prior.startAngle
+        val canTuneAngles = inliers.size >= 5 &&
+                (a1 - a0) >= priorSpan * 0.8f &&
+                maxDev <= prior.radius * 0.15f
+        return if (canTuneAngles) {
+            PriorFitResult(ArcGeometry(prior.cx, prior.cy, prior.radius, a0, a1),
+                inliers.size, maxDev, "先验约束（微调角度）")
+        } else {
+            PriorFitResult(prior, inliers.size, maxDev, "先验校验（保留 Tasker 标定）")
+        }
     }
 
     /**

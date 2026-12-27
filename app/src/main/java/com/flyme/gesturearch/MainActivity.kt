@@ -375,7 +375,6 @@ class MainActivity : Activity() {
         base.addView(seekRow(this, "网格列数（GRID 模式）", s.gridColumns, 1, 8, " 列") {
             s.gridColumns = it; SettingsStore.save()
         })
-        base.addView(checkBox(this, "显示按钮文字标签", s.showLabels) { s.showLabels = it; SettingsStore.save() })
         base.addView(checkBox(this, "点击空白时同步关闭增强按钮（对应 Profile 84）", s.closeOnBlankTouch) {
             s.closeOnBlankTouch = it; SettingsStore.save()
         })
