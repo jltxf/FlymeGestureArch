@@ -482,11 +482,6 @@ class MainActivity : Activity() {
             zoneCard.addView(entry)
         }
         zoneCard.addView(row(this,
-            primaryButton(this, "恢复示例按钮") {
-                s.innerButtons.addAll(AppSettings.exampleButtons().take(2))
-                s.outerButtons.addAll(AppSettings.exampleButtons().take(2))
-                SettingsStore.save(); switchTab(1)
-            },
             primaryButton(this, "清空全部图标") {
                 s.innerButtons.clear(); s.outerButtons.clear()
                 SettingsStore.save(); switchTab(1)

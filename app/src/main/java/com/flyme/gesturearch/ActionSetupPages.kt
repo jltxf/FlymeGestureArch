@@ -2,17 +2,29 @@ package com.flyme.gesturearch
 
 import android.app.AlertDialog
 import android.content.pm.ApplicationInfo
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.text.Collator
+import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
@@ -93,6 +105,102 @@ object ActionSetupPages {
             this.text = text; textSize = 12f; setTextColor(SUB)
             setPadding(0, dp(activity, 4f), 0, 0)
         }
+
+    /** 批量添加目标：把多选的应用一次性追加到指定列 */
+    private class BatchTarget(val side: GestureSide, val zone: ArcZone)
+
+    /** 应用条目：标签在后台线程解析一次并缓存，列表滚动/搜索时不再反复查询 PackageManager */
+    private data class AppEntry(
+        val packageName: String,
+        val label: String,
+        val isSystem: Boolean
+    )
+
+    @Volatile private var appEntriesCache: List<AppEntry>? = null
+    @Volatile private var appEntriesAtMs: Long = 0L
+    private val appLoadExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "app-list-loader").apply { isDaemon = true }
+    }
+    private val appIconExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "app-icon-loader").apply { isDaemon = true }
+    }
+    private val pickerMain = Handler(Looper.getMainLooper())
+    private val appIconCache = LruCache<String, Drawable>(600)
+
+    /** 指定列可放图标上限（与绘制/管理页共用同一套同心圆几何） */
+    private fun zoneLimit(activity: MainActivity, zone: ArcZone): Int {
+        val (sw, sh) = OverlayController.screenSize(activity)
+        val rings = ArcLayout.ringCapacities(
+            SettingsStore.get(), sw, sh, activity.resources.displayMetrics.density
+        )
+        return if (zone == ArcZone.INNER) (rings.firstOrNull() ?: 3) else rings.drop(1).sum()
+    }
+
+    /**
+     * 后台加载已安装应用列表（查 PackageManager + 解析标签 + 拼音/语言排序全部放到后台线程）。
+     * 有缓存时立即回调，超过 60 秒再后台刷新一次；首次打开显示「正在加载」，不卡主线程。
+     */
+    private fun loadAppEntries(activity: MainActivity, onLoaded: (List<AppEntry>) -> Unit) {
+        val cached = appEntriesCache
+        val stale = System.currentTimeMillis() - appEntriesAtMs > 60_000L
+        if (cached != null) {
+            onLoaded(cached)
+            if (!stale) return
+        }
+        val appCtx = activity.applicationContext
+        appLoadExecutor.execute {
+            val pm = appCtx.packageManager
+            val entries = runCatching {
+                val collator = Collator.getInstance(Locale.getDefault())
+                pm.getInstalledApplications(0).map { info ->
+                    val label = runCatching { info.loadLabel(pm).toString() }
+                        .getOrDefault(info.packageName)
+                    AppEntry(info.packageName, label, (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
+                }.sortedWith { a, b -> collator.compare(a.label, b.label) }
+            }.getOrDefault(emptyList())
+            if (entries.isNotEmpty()) {
+                appEntriesCache = entries
+                appEntriesAtMs = System.currentTimeMillis()
+            }
+            pickerMain.post { onLoaded(entries) }
+        }
+    }
+
+    /** 多选批量添加：按当前动作类型把选中应用追加到目标列，超出容量自动截断 */
+    private fun batchAddActions(
+        activity: MainActivity,
+        target: BatchTarget,
+        type: ActionType,
+        picks: List<Pair<String, String>>
+    ) {
+        val settings = SettingsStore.get()
+        val list = settings.buttonsFor(target.side, target.zone)
+        val limit = zoneLimit(activity, target.zone)
+        var added = 0
+        var skipped = 0
+        for ((pkg, label) in picks) {
+            if (list.size >= limit) { skipped++; continue }
+            list.add(QuickAction(
+                label = label,
+                icon = "📱",
+                type = type,
+                value = pkg,
+                iconPackage = pkg
+            ))
+            added++
+        }
+        SettingsStore.save()
+        EventHub.log("动作", "INFO",
+            "批量添加 $added 个图标到${target.zone.display}（${type.display}）" +
+                if (skipped > 0) "，超出上限跳过 $skipped 个" else "")
+        val msg = when {
+            added == 0 -> "已达到上限 $limit 个，未添加图标"
+            skipped > 0 -> "已添加 $added 个图标，超出上限跳过 $skipped 个"
+            else -> "已添加 $added 个图标"
+        }
+        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+        openZoneManager(activity, target.side, target.zone)
+    }
 
     /** 区域管理页：列出当前区域的图标，支持编辑/删除/排序/新增 */
     fun openZoneManager(activity: MainActivity, side: GestureSide, zone: ArcZone) {
@@ -191,6 +299,23 @@ object ActionSetupPages {
             if (list.size < limit) openActionSetup(activity, side, zone, list.size, true)
             else Toast.makeText(activity, "该轮盘组已达上限 $limit 个图标", Toast.LENGTH_SHORT).show()
         })
+        box.addView(softButton(activity, "☑ 批量添加应用（多选）") {
+            if (list.size >= limit) {
+                Toast.makeText(activity, "该轮盘组已达上限 $limit 个图标", Toast.LENGTH_SHORT).show()
+            } else {
+                val target = BatchTarget(side, zone)
+                openAppPicker(
+                    activity,
+                    onPicked = { pkg, label ->
+                        batchAddActions(activity, target, ActionType.OPEN_APP, listOf(pkg to label))
+                    },
+                    onCancel = { openZoneManager(activity, side, zone) },
+                    batch = target,
+                    batchType = ActionType.OPEN_APP,
+                    startInMulti = true
+                )
+            }
+        })
         activity.showCustomPage(scroll)
     }
 
@@ -259,9 +384,9 @@ object ActionSetupPages {
             if (draft.type == ActionType.NONE) "选择要触发的事件" else "已选：${draft.type.display}（点击更换）"
         ) {
             draft.value = input.text.toString().trim()
-            openActionCatalog(activity, draft) {
+            openActionCatalog(activity, draft, onPicked = {
                 openActionSetup(activity, side, zone, index, create, draft)
-            }
+            }, batchTarget = BatchTarget(side, zone))
         }
         shortCard.addView(eventButton)
         shortCard.addView(hint(activity,
@@ -354,9 +479,10 @@ object ActionSetupPages {
     }
 
     /** 图四：选择动作（搜索 + GestureEVO 分类目录） */
-    fun openActionCatalog(
+    private fun openActionCatalog(
         activity: MainActivity,
         draft: QuickAction,
+        batchTarget: BatchTarget? = null,
         onPicked: () -> Unit
     ) {
         val (scroll, box) = page(activity, "选择动作")
@@ -406,12 +532,26 @@ object ActionSetupPages {
                             draft.type = type
                             draft.value = defaultParam(type)
                             // 对齐 GestureEVO：选择「打开应用/其他应用的快捷方式」等事件后直接进「选择应用」，
-                            // 选中后自动把图标改成 APP 图标并回到动作设置
+                            // 选中后自动把图标改成 APP 图标并回到动作设置；
+                            // 带 batchTarget 时该页默认多选，选 1 个仍走原流程，选多个则批量追加到当前列
                             if (type in appPickerTypes()) {
-                                openAppPicker(activity, { pkg, label ->
-                                    applyAppIcon(draft, pkg, label)
-                                    onPicked()
-                                }, { openActionCatalog(activity, draft, onPicked) })
+                                openAppPicker(
+                                    activity,
+                                    onPicked = { pkg, label ->
+                                        applyAppIcon(draft, pkg, label)
+                                        onPicked()
+                                    },
+                                    onCancel = { openActionCatalog(activity, draft, batchTarget, onPicked) },
+                                    batch = batchTarget,
+                                    batchType = type,
+                                    startInMulti = batchTarget != null,
+                                    singleConfirm = if (batchTarget != null) {
+                                        { pkg, label ->
+                                            applyAppIcon(draft, pkg, label)
+                                            onPicked()
+                                        }
+                                    } else null
+                                )
                             } else onPicked()
                         }
                     }
@@ -524,26 +664,69 @@ object ActionSetupPages {
         }.setNegativeButton("取消", null).show()
     }
 
+    private class AppRowHolder(
+        val icon: ImageView,
+        val name: TextView,
+        val pkg: TextView,
+        val check: TextView
+    )
+
     /**
-     * 图二「选择应用」：名称搜索 + 用户应用/系统应用切换 + 真实图标列表卡片。
-     * 对齐 GestureEVO BaseSelectAPPBottomSheet 的筛选、搜索与列表结构。
+     * 图二「选择应用」：名称搜索 + 用户应用/系统应用切换 + 真实图标列表。
+     * 性能：应用列表与标签在后台线程加载并缓存（首次打开不再把 PackageManager 查询压在主线程），
+     * 列表用 ListView 复用行视图、图标后台懒加载 + LruCache，滚动与搜索不再卡顿。
+     * 多选：传入 batch 后支持多选，底部一键把选中的应用批量追加到当前列；
+     * 多选模式下只选 1 个且提供了 singleConfirm 时仍走原有单选流程（回到动作设置命名保存）。
      */
     private fun openAppPicker(
         activity: MainActivity,
         onPicked: (String, String) -> Unit,
-        onCancel: () -> Unit
+        onCancel: () -> Unit,
+        batch: BatchTarget? = null,
+        batchType: ActionType = ActionType.OPEN_APP,
+        startInMulti: Boolean = false,
+        singleConfirm: ((String, String) -> Unit)? = null
     ) {
-        val (scroll, box) = page(activity, "选择应用")
-        // 顶部返回：回到上一个自定义页面（由调用方重建）
-        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { onCancel() }
-        val pm = activity.packageManager
-        val apps = pm.getInstalledApplications(0).sortedBy {
-            runCatching { it.loadLabel(pm).toString() }.getOrDefault(it.packageName)
+        val target = batch
+        var multiMode = target != null && startInMulti
+        val selected = LinkedHashMap<String, String>()   // 包名 -> 应用名，保持点选顺序
+        val maxAdd = if (target != null) {
+            (zoneLimit(activity, target.zone) -
+                SettingsStore.get().buttonsFor(target.side, target.zone).size).coerceAtLeast(0)
+        } else Int.MAX_VALUE
+        // 单选确认还需要至少能选 1 个（例如编辑已有图标时列已满）
+        val selectCap = if (target == null) Int.MAX_VALUE
+        else if (singleConfirm != null) maxOf(1, maxAdd) else maxAdd
+
+        var systemOnly = false
+        var loaded = false
+        var allApps: List<AppEntry> = emptyList()
+        val visibleApps = ArrayList<AppEntry>()
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            setPadding(dp(activity, 20f), dp(activity, 8f), dp(activity, 20f), dp(activity, 16f))
         }
+        // 顶部返回：回到上一个自定义页面（由调用方重建）
+        root.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(activity, 12f))
+            addView(Button(activity).apply {
+                text = "←"; textSize = 22f; setTextColor(ACCENT)
+                background = null
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(0, 0, dp(activity, 16f), 0)
+                setOnClickListener { onCancel() }
+            })
+        })
+        root.addView(AppUi.pageTitle(activity, "选择应用"))
 
         val search = EditText(activity).apply {
-            hint = "🔍  名称"
+            hint = "🔍  输入名称 / 包名筛选"
             textSize = 15f
+            isSingleLine = true
             setTextColor(TEXT)
             setHintTextColor(SUB)
             setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
@@ -552,9 +735,8 @@ object ActionSetupPages {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(activity, 12f)) }
         }
-        box.addView(search)
+        root.addView(search)
 
-        var systemOnly = false
         val userChip = Button(activity).apply {
             textSize = 15f
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
@@ -568,6 +750,15 @@ object ActionSetupPages {
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
             setPadding(dp(activity, 18f), dp(activity, 8f), dp(activity, 18f), dp(activity, 8f))
         }
+        val multiChip: Button? = if (target != null) Button(activity).apply {
+            textSize = 14f
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(activity, 14f), dp(activity, 8f), dp(activity, 14f), dp(activity, 8f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(activity, 10f), 0, 0, 0) }
+        } else null
+
         fun paintChips() {
             userChip.text = if (systemOnly) "用户应用" else "✓  用户应用"
             sysChip.text = if (systemOnly) "✓  系统应用" else "系统应用"
@@ -578,81 +769,290 @@ object ActionSetupPages {
                 if (systemOnly) AppUi.FILL else AppUi.ITEM, AppUi.PILL_RADIUS,
                 if (systemOnly) 0f else 1f, AppUi.STROKE)
             userChip.setTextColor(ACCENT); sysChip.setTextColor(TEXT)
+            multiChip?.let {
+                it.text = if (multiMode) "✓ 多选" else "多选"
+                it.background = AppUi.rounded(activity,
+                    if (multiMode) AppUi.FILL else AppUi.ITEM, AppUi.PILL_RADIUS,
+                    if (multiMode) 0f else 1f, AppUi.STROKE)
+                it.setTextColor(if (multiMode) ACCENT else TEXT)
+            }
         }
         paintChips()
-        val chips = LinearLayout(activity).apply {
+        root.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(activity, 12f))
+            setPadding(0, 0, 0, dp(activity, 10f))
             addView(userChip); addView(sysChip)
+            multiChip?.let { addView(it) }
+        })
+
+        val info = TextView(activity).apply {
+            textSize = 12f; setTextColor(SUB)
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, dp(activity, 6f))
         }
-        box.addView(chips)
+        root.addView(info)
 
-        val listBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(listBox)
+        val normalBg = AppUi.rounded(activity, CARD, AppUi.ITEM_RADIUS)
+        val selectedBg = AppUi.rounded(activity, AppUi.FILL, AppUi.ITEM_RADIUS, 1.5f, ACCENT)
+        val appCtx = activity.applicationContext
 
-        val iconCache = HashMap<String, android.graphics.drawable.Drawable?>()
-        fun appIcon(app: ApplicationInfo): android.graphics.drawable.Drawable? =
-            iconCache.getOrPut(app.packageName) { runCatching { app.loadIcon(pm) }.getOrNull() }
-        val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
-        fun render() {
-            listBox.removeAllViews()
-            val q = search.text.toString().trim().lowercase()
-            var shown = 0
-            for (app in apps) {
-                val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                if (isSystem != systemOnly) continue
-                val label = runCatching { app.loadLabel(pm).toString() }.getOrDefault(app.packageName)
-                if (q.isNotBlank() && !label.lowercase().contains(q) &&
-                    !app.packageName.lowercase().contains(q)) continue
-                if (shown >= 60) break
-                shown++
-                val row = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = AppUi.rounded(activity, CARD, AppUi.ITEM_RADIUS)
-                    minimumHeight = dp(activity, 76f)
-                    setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
-                }
-                row.addView(ImageView(activity).apply {
-                    setImageDrawable(appIcon(app))
-                    layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 56f)).apply {
-                        setMargins(0, 0, dp(activity, 16f), 0)
-                    }
-                })
-                val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-                texts.addView(TextView(activity).apply {
-                    text = label; textSize = 19f; setTextColor(TEXT)
-                    isSingleLine = true
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                })
-                texts.addView(TextView(activity).apply {
-                    text = app.packageName; textSize = 13f; setTextColor(SUB)
-                    isSingleLine = true
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                })
-                row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                row.setOnClickListener { onPicked(app.packageName, label) }
-                listBox.addView(row)
+        fun bindIcon(iv: ImageView, pkg: String) {
+            iv.tag = pkg
+            val cached = appIconCache.get(pkg)
+            if (cached != null) {
+                iv.setImageDrawable(cached)
+                return
             }
-            if (shown == 0) listBox.addView(hint(activity, "没有匹配的应用，试试切换「用户应用 / 系统应用」或换个关键词"))
-            else if (shown >= 60) listBox.addView(hint(activity, "仅显示前 60 个结果，输入名称可快速筛选"))
+            iv.setImageDrawable(null)
+            appIconExecutor.execute {
+                val d = runCatching { appCtx.packageManager.getApplicationIcon(pkg) }.getOrNull()
+                if (d != null) appIconCache.put(pkg, d)
+                pickerMain.post { if (iv.tag == pkg) iv.setImageDrawable(d) }
+            }
         }
-        val renderRunnable = Runnable { render() }
-        userChip.setOnClickListener { systemOnly = false; paintChips(); render() }
-        sysChip.setOnClickListener { systemOnly = true; paintChips(); render() }
+
+        val appAdapter = object : BaseAdapter() {
+            override fun getCount(): Int = visibleApps.size
+            override fun getItem(position: Int): Any = visibleApps[position]
+            override fun getItemId(position: Int): Long = position.toLong()
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val entry = visibleApps[position]
+                val holder: AppRowHolder
+                val v: View
+                if (convertView == null) {
+                    val row = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = dp(activity, 72f)
+                        setPadding(dp(activity, 14f), dp(activity, 10f), dp(activity, 14f), dp(activity, 10f))
+                    }
+                    val icon = ImageView(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(activity, 52f), dp(activity, 52f)).apply {
+                            setMargins(0, 0, dp(activity, 14f), 0)
+                        }
+                        background = AppUi.oval(AppUi.ITEM)
+                        setPadding(dp(activity, 6f), dp(activity, 6f), dp(activity, 6f), dp(activity, 6f))
+                    }
+                    row.addView(icon)
+                    val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                    val name = TextView(activity).apply {
+                        textSize = 18f; setTextColor(TEXT)
+                        isSingleLine = true
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }
+                    val pkg = TextView(activity).apply {
+                        textSize = 12f; setTextColor(SUB)
+                        isSingleLine = true
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    }
+                    texts.addView(name); texts.addView(pkg)
+                    row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    val check = TextView(activity).apply {
+                        textSize = 20f; gravity = Gravity.CENTER
+                        minWidth = dp(activity, 28f)
+                    }
+                    row.addView(check)
+                    holder = AppRowHolder(icon, name, pkg, check)
+                    row.tag = holder
+                    v = row
+                } else {
+                    v = convertView
+                    holder = convertView.tag as AppRowHolder
+                }
+                val isSelected = multiMode && selected.containsKey(entry.packageName)
+                v.background = if (isSelected) selectedBg else normalBg
+                holder.name.text = entry.label
+                holder.pkg.text = entry.packageName
+                holder.check.text = if (multiMode) { if (isSelected) "✓" else "○" } else ""
+                holder.check.setTextColor(if (isSelected) ACCENT else SUB)
+                bindIcon(holder.icon, entry.packageName)
+                return v
+            }
+        }
+
+        val listView = ListView(activity).apply {
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(activity, 10f)
+            setPadding(0, dp(activity, 2f), 0, dp(activity, 2f))
+            clipToPadding = false
+            adapter = appAdapter
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        val loading = TextView(activity).apply {
+            text = "正在加载应用列表…"
+            textSize = 15f; setTextColor(SUB)
+            gravity = Gravity.CENTER
+            setPadding(dp(activity, 12f), dp(activity, 12f), dp(activity, 12f), dp(activity, 12f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        root.addView(listView)
+        root.addView(loading)
+
+        // 多选底部操作栏：仅在传入 batch 时显示
+        val selInfo = TextView(activity).apply {
+            textSize = 13f; setTextColor(SUB)
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val selectAllBtn = Button(activity).apply {
+            text = "全选"
+            textSize = 13f; isAllCaps = false; setTextColor(ACCENT)
+            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+            minWidth = 0; minimumWidth = dp(activity, 64f); minHeight = 0; minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 42f)
+            ).apply { setMargins(0, 0, dp(activity, 8f), 0) }
+        }
+        val confirmBtn = Button(activity).apply {
+            textSize = 14f; isAllCaps = false; setTextColor(AppUi.WHITE)
+            background = AppUi.rounded(activity, ACCENT, AppUi.PILL_RADIUS)
+            minWidth = 0; minimumWidth = dp(activity, 104f)
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(activity, 14f), 0, dp(activity, 14f), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 42f)
+            )
+        }
+        val bottomBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(activity, 10f), 0, 0)
+            addView(selInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(selectAllBtn)
+            addView(confirmBtn)
+        }
+        if (target != null) root.addView(bottomBar)
+
+        fun buildInfoText(): String {
+            if (!loaded) return ""
+            if (allApps.isEmpty()) return "未读取到应用列表"
+            val extra = if (target != null && multiMode) {
+                " · 已选 ${selected.size} 个，最多还能添加 ${(maxAdd - selected.size).coerceAtLeast(0)} 个"
+            } else ""
+            return "共 ${visibleApps.size} 个应用$extra"
+        }
+
+        fun updateListState() {
+            if (!loaded) {
+                listView.visibility = View.GONE
+                loading.visibility = View.VISIBLE
+                loading.text = "正在加载应用列表…"
+                return
+            }
+            if (visibleApps.isEmpty()) {
+                listView.visibility = View.GONE
+                loading.visibility = View.VISIBLE
+                loading.text = if (allApps.isEmpty()) "未读取到应用列表"
+                else "没有匹配的应用，试试切换「用户应用 / 系统应用」或换个关键词"
+            } else {
+                listView.visibility = View.VISIBLE
+                loading.visibility = View.GONE
+            }
+        }
+
+        fun updateSelectionUi() {
+            if (target == null) return
+            bottomBar.visibility = if (multiMode) View.VISIBLE else View.GONE
+            selInfo.text = "已选 ${selected.size} 个"
+            confirmBtn.text = "✓ 添加 (${selected.size})"
+            confirmBtn.alpha = if (selected.isEmpty()) 0.45f else 1f
+            info.text = buildInfoText()
+        }
+
+        fun toggle(entry: AppEntry) {
+            if (selected.containsKey(entry.packageName)) {
+                selected.remove(entry.packageName)
+            } else {
+                if (selected.size >= selectCap) {
+                    Toast.makeText(activity, "最多还能添加 $selectCap 个图标", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                selected[entry.packageName] = entry.label
+            }
+            updateSelectionUi()
+            appAdapter.notifyDataSetChanged()
+        }
+
+        fun applyFilter() {
+            val q = search.text.toString().trim().lowercase()
+            visibleApps.clear()
+            for (app in allApps) {
+                if (app.isSystem != systemOnly) continue
+                if (q.isNotEmpty() && !app.label.lowercase().contains(q) &&
+                    !app.packageName.lowercase().contains(q)) continue
+                visibleApps.add(app)
+            }
+            updateListState()
+            appAdapter.notifyDataSetChanged()
+            listView.setSelection(0)
+            info.text = buildInfoText()
+        }
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            if (position < 0 || position >= visibleApps.size) return@setOnItemClickListener
+            val entry = visibleApps[position]
+            if (multiMode) toggle(entry) else onPicked(entry.packageName, entry.label)
+        }
+        userChip.setOnClickListener { systemOnly = false; paintChips(); applyFilter() }
+        sysChip.setOnClickListener { systemOnly = true; paintChips(); applyFilter() }
+        multiChip?.setOnClickListener {
+            multiMode = !multiMode
+            paintChips()
+            updateSelectionUi()
+            appAdapter.notifyDataSetChanged()
+        }
+        if (target != null) {
+            val bt = target
+            selectAllBtn.setOnClickListener {
+                var reachLimit = false
+                for (e in visibleApps) {
+                    if (selected.size >= selectCap) { reachLimit = true; break }
+                    if (!selected.containsKey(e.packageName)) selected[e.packageName] = e.label
+                }
+                if (reachLimit) {
+                    Toast.makeText(activity, "最多还能添加 $selectCap 个图标，已按上限选中", Toast.LENGTH_SHORT).show()
+                }
+                updateSelectionUi()
+                appAdapter.notifyDataSetChanged()
+            }
+            confirmBtn.setOnClickListener {
+                if (selected.isEmpty()) return@setOnClickListener
+                val picks = selected.map { it.key to it.value }
+                if (picks.size == 1 && singleConfirm != null) {
+                    singleConfirm(picks[0].first, picks[0].second)
+                } else {
+                    batchAddActions(activity, bt, batchType, picks)
+                }
+            }
+        }
+        val searchRunnable = Runnable { applyFilter() }
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                searchHandler.removeCallbacks(renderRunnable)
-                searchHandler.postDelayed(renderRunnable, 150L)
+                pickerMain.removeCallbacks(searchRunnable)
+                pickerMain.postDelayed(searchRunnable, 120L)
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
-        render()
-        activity.showCustomPage(scroll)
+
+        updateListState()
+        if (target != null) updateSelectionUi()
+        activity.showCustomPage(root)
+
+        // 列表加载放到最后：有缓存会同步回调（立即显示），首次则后台加载完成后刷新
+        loadAppEntries(activity) { entries ->
+            loaded = true
+            allApps = entries
+            applyFilter()
+            if (target != null) updateSelectionUi()
+        }
     }
 }
