@@ -1,0 +1,165 @@
+package com.flyme.gesturearch
+
+/** 手势唤醒的左右侧，由 Tasker 脚本中 SystemGesture-BottomPressDetect 的 x 坐标判定 */
+enum class GestureSide(val display: String) {
+    LEFT("左侧"),
+    RIGHT("右侧");
+
+    fun opposite(): GestureSide = if (this == LEFT) RIGHT else LEFT
+}
+
+/** 对齐 GestureEVO 的 GestureActionType 分类，精选可在 Flyme 拱形按钮上直接执行的动作 */
+enum class ActionType(val display: String, val category: String) {
+    // 应用程序
+    SIDE_APP_INDEX("侧边应用索引", "应用程序"),
+    OPEN_APP("打开应用", "应用程序"),
+    OPEN_APP_SMALL_WINDOW("小窗启动应用", "应用程序"),
+    ACTIVITY("打开活动", "应用程序"),
+    OTHER_SHORTCUT("其他应用的快捷方式", "应用程序"),
+    FREEZE_APP("冻结应用", "应用程序"),
+    FREEFORM_FOREGROUND("小窗前台应用", "应用程序"),
+    // 工具
+    SEARCH("搜索", "工具"),
+    SCREEN_SEARCH("屏幕搜索", "工具"),
+    SCREEN_TEXT("屏幕内容", "工具"),
+    PIN("Pin 便签", "工具"),
+    // 其他
+    OTHER_LINK("打开链接", "其他"),
+    SHELL("Shell 命令", "其他"),
+    CLIPBOARD("剪贴板", "其他"),
+    TEMP_DND("临时勿扰", "其他"),
+    // 系统
+    KEY_EVENT("模拟按键", "系统"),
+    RECENT_APP("最近任务", "系统"),
+    SCREENSHOT("截图", "系统"),
+    LOCK_SCREEN("锁屏", "系统"),
+    // 手势
+    PAUSE_GESTURE("暂停手势", "手势"),
+    NONE("无动作", "其他");
+
+    companion object {
+        fun of(name: String?): ActionType = values().firstOrNull { it.name == name } ?: NONE
+        fun categories(): List<String> = listOf("应用程序", "工具", "手势", "其他", "系统")
+    }
+}
+
+/** 辅助手势槽位：inner=区域3（最多3个），outer=区域1（按 GestureEVO Ring 动态扩展） */
+enum class ArcZone(val display: String) {
+    INNER("内侧弧（最多 3 个）"),
+    OUTER("外侧弧（动态扩展）")
+}
+
+data class QuickAction(
+    var label: String = "新按钮",
+    var icon: String = "✦",
+    var type: ActionType = ActionType.NONE,
+    var value: String = "",
+    var enabled: Boolean = true,
+    var iconPackage: String = "",            // 使用应用图标时填写包名，优先于 icon emoji
+    var smallWindow: Boolean = false,        // 打开应用时以 Flyme 小窗显示
+    var longPressType: ActionType = ActionType.NONE, // 高级配置：长按事件
+    var longPressValue: String = ""
+) {
+    fun copyAction(): QuickAction = QuickAction(
+        label, icon, type, value, enabled, iconPackage, smallWindow, longPressType, longPressValue
+    )
+}
+
+/** 按前台应用包名覆盖左右按钮（对应 Tasker 中「通过包名判断，执行显示该应用特定的按钮」） */
+data class AppOverride(
+    var packageName: String = "",
+    var enabled: Boolean = true,
+    var leftButtons: MutableList<QuickAction> = mutableListOf(),
+    var rightButtons: MutableList<QuickAction> = mutableListOf()
+)
+
+data class AppSettings(
+    var enabled: Boolean = true,
+    var buttonCount: Int = 6,                 // 与 Flyme 6 个快捷按钮对应，可设 1~8
+    var layoutMode: String = "ARC",           // ARC 拱形 / GRID 网格（参考 GestureEVO rectangleLayout）
+    var gridColumns: Int = 4,                 // 参考 ActionConfig.rectangleColumns
+    var arcRadiusRatio: Float = 0.624f,       // 由 Tasker 六点拟合：R=673.7 / 1080
+    var arcCenterXRatio: Float = -0.0624f,    // 圆心 (-67.4, 2193.4) / (1080, 2340)
+    var arcCenterYRatio: Float = 0.9374f,
+    var arcStartAngle: Float = -79.7f,        // 第 1 个菜单角度
+    var arcEndAngle: Float = -10.6f,          // 第 6 个菜单角度
+    var arcOffsetDp: Float = -18f,            // 相对 Flyme 拱形的径向偏移（负=内侧跟随，-18dp 对应 Tasker 3/4 按钮模板的半径）
+    var buttonDiameterDp: Int = 56,           // 参考 GestureEVO ActionConfig.itemDiameter=55dp
+    var iconPaddingDp: Int = 10,              // 参考 ActionConfig.iconPadding
+    var backgroundAlpha: Int = 205,
+    var animationDurationMs: Long = 0L,          // 0=即时显示/消失，可在设置里调淡入动画
+    var overlayMode: String = "ALERT_WINDOW", // ALERT_WINDOW(悬浮窗权限) / ACCESSIBILITY(无障碍悬浮窗回退)
+    var blankTouchDelayMs: Long = 400L,       // 显示后延迟多久启用「点击空白」监听（Tasker 脚本为 400ms）
+    var sideThresholdRatio: Float = 0.463f,   // 对应 Tasker 脚本 x<500 / 1080
+    var sideTtlMs: Long = 180_000L,           // 参考 Tasker 全局左右值 3 分钟
+    var closeOnBlankTouch: Boolean = true,    // 点击空白时同步关闭增强按钮
+    var showLabels: Boolean = true,
+    var logBuffers: String = "main,system,crash,events,kernel",
+    var logLooseMatch: Boolean = true,        // 宽松匹配：兼容不同 Flyme 版本的 SystemGesture 日志格式
+    var autoHideMs: Long = 0L,                // 0=不自动超时，完全跟随 Flyme 原生手势面板存活；>0 时作为兜底
+    var closeSystemGestureOnAction: Boolean = true,   // 点击增强按钮后主动取消 Flyme 原生手势面板
+    var closeSystemGestureMethod: String = "BACK", // BROADCAST_TAP / BROADCAST / TAP / BACK / NONE
+    var openAppInSmallWindow: Boolean = true,      // 打开应用默认以 Flyme 小窗显示（logcat 实证 windowingMode=11）
+    var smallWindowMode: Int = 11,                 // Flyme 私有小窗模式；11 被拒时回退标准 freeform=5
+    var plusMode: Boolean = true,                  // 空白 + 号逐步添加模式（初始内外弧各一个 +）
+    var innerMaxCount: Int = 3,                    // 区域3（内弧）最多 3 个图标
+    var outerMaxRings: Int = 4,                    // 区域1（外弧）最多扩 4 个半圆弧
+    var outerSweepAngle: Float = 90f,              // 外弧张角（角落象限 90°，可切宽弧 140°）
+    var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp
+    var outerRadiusStep: Float = 1.3f,             // GestureEVO 每环半径步进 itemDiameter * 1.3
+    var calibrated: Boolean = false,               // 是否已完成首次自动微调
+    var calibratedAtMs: Long = 0L,                 // 最近一次校准时间
+    var calibratedNodeCount: Int = 0,              // 最近一次校准使用的原生按钮节点数
+    var logTagSide: String = "SystemGesture-BottomPressDetect",
+    var logMsgSide: String = "notifyGesturePreTriggerBefore, client = [com.android.systemui], pre trigger behavior = [-1], MotionEvent { action=ACTION_DOWN, x=",
+    var logXRegex: String = "x=(\\d+)\\.",
+    var logTagStop: String = "ActivityManager",
+    var logMsgStop: String = "Sending non-protected broadcast com.flyme.ACTION_STOP_ONE_HANDED from system",
+    var logTagBlank: String = "SystemGesture-MzPhoneWindowManager",
+    var logMsgBlank: String = "interceptMotionBeforeQueueing",
+    var innerLeftButtons: MutableList<QuickAction> = mutableListOf(),
+    var outerLeftButtons: MutableList<QuickAction> = mutableListOf(),
+    var innerRightButtons: MutableList<QuickAction> = mutableListOf(),
+    var outerRightButtons: MutableList<QuickAction> = mutableListOf(),
+    var appOverrides: MutableMap<String, AppOverride> = mutableMapOf()
+) {
+    fun buttonsFor(side: GestureSide, zone: ArcZone): MutableList<QuickAction> = when {
+        side == GestureSide.LEFT && zone == ArcZone.INNER -> innerLeftButtons
+        side == GestureSide.LEFT -> outerLeftButtons
+        zone == ArcZone.INNER -> innerRightButtons
+        else -> outerRightButtons
+    }
+
+    /** 兼容旧版按钮配置（迁移时会自动拆分到内/外弧） */
+    fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> {
+        return buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
+    }
+
+    fun countFor(side: GestureSide, foregroundPackage: String?): Int =
+        buttonsFor(side, foregroundPackage).size.coerceAtMost(buttonCount)
+
+    companion object {
+        fun exampleButtons(): MutableList<QuickAction> = mutableListOf(
+            QuickAction("微信", "💬", ActionType.OPEN_APP, "com.tencent.mm", iconPackage = "com.tencent.mm"),
+            QuickAction("QQ", "🐧", ActionType.OPEN_APP, "com.tencent.mobileqq", iconPackage = "com.tencent.mobileqq"),
+            QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4"),
+            QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3")
+        )
+    }
+}
+
+/** 日志/无障碍事件，供界面实时诊断 */
+data class LogEntry(
+    val timeMs: Long = System.currentTimeMillis(),
+    val source: String,
+    val kind: String,
+    val text: String
+)
+
+sealed class GestureEvent {
+    data class SideDetected(val side: GestureSide, val x: Int, val raw: String) : GestureEvent()
+    data class StopBroadcast(val raw: String) : GestureEvent()
+    data class BlankTouch(val raw: String) : GestureEvent()
+    data class PanelChanged(val visible: Boolean, val side: GestureSide?, val nodeCount: Int) : GestureEvent()
+    data class LogLine(val tag: String, val message: String, val matched: Boolean) : GestureEvent()
+}

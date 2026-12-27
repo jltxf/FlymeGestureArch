@@ -1,0 +1,326 @@
+package com.flyme.gesturearch
+
+import android.graphics.PointF
+import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * 由 Tasker 脚本「显示原位置」的 6 个坐标拟合得到的拱形：
+ * 圆心 (-67.4, 2193.4)，半径 673.7，角度 -79.7° ~ -10.6°（以 1080x2340 为基准）。
+ * 右侧为左侧沿屏幕竖轴镜像，左右对称排列。
+ * 当无障碍读到 Flyme 实际快捷按钮节点时，可实时重新拟合圆心/半径/角度，适配不同机型与分辨率。
+ */
+object ArcLayout {
+
+    data class ArcGeometry(val cx: Float, val cy: Float, val radius: Float,
+                           val startAngle: Float, val endAngle: Float)
+
+    /** 从原生按钮中心点拟合得到的校准结果（含残差，便于判断是否可信） */
+    data class CalibrationResult(
+        val geometry: ArcGeometry,
+        val pointCount: Int,
+        val maxResidualPx: Float
+    )
+
+    /** 单个辅助手势槽位：inner=区域3，outer=区域1；isPlus 为「+」新增入口 */
+    data class Slot(
+        val center: PointF,
+        val zone: ArcZone,
+        val ringIndex: Int,
+        val isPlus: Boolean,
+        val actionIndex: Int
+    )
+
+    /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量 */
+    fun outerRingCapacities(settings: AppSettings, screenW: Int, density: Float): List<Int> {
+        val diameter = settings.buttonDiameterDp * density
+        val gap = settings.outerGapDp * density
+        val cell = diameter + gap
+        val base = max(80f * density, screenW * settings.arcRadiusRatio + settings.arcOffsetDp * density)
+        val radius = base + cell * 1.3f
+        val sweep = settings.outerSweepAngle.coerceIn(45f, 180f)
+        val step = diameter * settings.outerRadiusStep
+        return (0 until settings.outerMaxRings.coerceIn(1, 6)).map { i ->
+            val r = radius + i * step
+            val ratio = (cell / (2f * r)).coerceIn(0f, 1f).toDouble()
+            val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
+            if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
+        }
+    }
+
+    /**
+     * 双弧动态槽位：
+     * - 区域3（INNER）：最多 innerMaxCount（默认3）个图标，未满时末尾附一个「+」
+     * - 区域1（OUTER）：按 GestureEVO Ring 公式逐环扩展（半径步进 diameter*1.3，奇偶环反序），
+     *   填满当前环后自动扩下一环，最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
+     */
+    fun computeDualArcSlots(
+        settings: AppSettings,
+        side: GestureSide,
+        screenW: Int,
+        screenH: Int,
+        density: Float,
+        innerCount: Int,
+        outerCount: Int
+    ): List<Slot> {
+        val diameter = settings.buttonDiameterDp * density
+        val gap = settings.outerGapDp * density
+        val cell = diameter + gap
+        val half = diameter / 2f
+        val margin = 6f * density
+        val geo = defaultGeometry(settings, screenW, screenH)
+        val innerRadius = max(80f * density, geo.radius + settings.arcOffsetDp * density)
+        val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
+        val result = ArrayList<Slot>()
+
+        // ① 区域3：内弧，最多 3 个
+        val innerMax = settings.innerMaxCount.coerceIn(1, 6)
+        val innerVisible = innerCount.coerceIn(0, innerMax)
+        val innerSlots = innerVisible + if (innerVisible < innerMax) 1 else 0
+        for (i in 0 until innerSlots) {
+            val t = if (innerSlots == 1) 0.5f else i.toFloat() / (innerSlots - 1)
+            val angle = geo.startAngle + innerSpan * t
+            val center = polarToScreen(geo.cx, geo.cy, innerRadius, angle, side, screenW, screenH, half, margin)
+                ?: continue
+            result.add(Slot(center, ArcZone.INNER, 0, i == innerVisible, i))
+        }
+
+        // ② 区域1：外弧，GestureEVO Ring 动态容量 + 最多 4 环
+        val sweep = settings.outerSweepAngle.coerceIn(45f, 140f)
+        val mid = geo.startAngle + innerSpan / 2f
+        val outerStart = mid - sweep / 2f
+        var ringRadius = innerRadius + cell * 1.3f
+        val step = diameter * settings.outerRadiusStep
+        // 生成所有环的候选槽位，仅保留落在屏幕安全区内的点，避免越界裁剪导致按钮重叠
+        val safe = ArrayList<Slot>()
+        var reverse = false
+        for (ringIdx in 0 until settings.outerMaxRings.coerceIn(1, 6)) {
+            val ratio = (cell / (2f * ringRadius)).coerceIn(0f, 1f).toDouble()
+            val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
+            val cap = if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
+            for (i in 0 until cap) {
+                val k = if (reverse) cap - 1 - i else i
+                val angle = outerStart + sweep * ((k + 0.5f) / cap)
+                val center = polarToScreen(geo.cx, geo.cy, ringRadius, angle, side, screenW, screenH, half, margin)
+                if (center != null) safe.add(Slot(center, ArcZone.OUTER, ringIdx + 1, false, 0))
+            }
+            reverse = !reverse
+            ringRadius += step
+        }
+        val outerVisible = outerCount.coerceIn(0, safe.size)
+        val outerSlots = outerVisible + if (outerVisible < safe.size) 1 else 0
+        for (i in 0 until minOf(outerSlots, safe.size)) {
+            val s = safe[i]
+            result.add(Slot(s.center, ArcZone.OUTER, s.ringIndex, i == outerVisible, i))
+        }
+        return result
+    }
+
+    /** 越界返回 null，避免多个点被裁剪到同一屏幕边缘而重叠 */
+    private fun polarToScreen(
+        cx: Float, cy: Float, radius: Float, angleDeg: Float,
+        side: GestureSide, screenW: Int, screenH: Int, half: Float, margin: Float
+    ): PointF? {
+        val rad = angleDeg.toDouble() * PI / 180.0
+        var x = cx + radius * cos(rad).toFloat()
+        val y = cy + radius * sin(rad).toFloat()
+        if (side == GestureSide.RIGHT) x = screenW - x
+        if (x < half + margin || x > screenW - half - margin ||
+            y < half + margin || y > screenH - half - margin) return null
+        return PointF(x, y)
+    }
+
+    fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry = ArcGeometry(
+        cx = screenW * settings.arcCenterXRatio,
+        cy = screenH * settings.arcCenterYRatio,
+        radius = screenW * settings.arcRadiusRatio,
+        startAngle = settings.arcStartAngle,
+        endAngle = settings.arcEndAngle
+    )
+
+    /** 根据无障碍检测到的 Flyme 按钮中心点重新拟合拱形（统一转换到左侧坐标系） */
+    fun calibrate(settings: AppSettings, screenW: Int, screenH: Int,
+                  detectedCenters: List<PointF>, side: GestureSide): ArcGeometry {
+        val leftPoints = detectedCenters.map { p ->
+            PointF(if (side == GestureSide.RIGHT) screenW - p.x else p.x, p.y)
+        }
+        if (leftPoints.size < 3) return defaultGeometry(settings, screenW, screenH)
+        val fit = fitCircle(leftPoints) ?: return defaultGeometry(settings, screenW, screenH)
+        val angles = leftPoints.map { Math.toDegrees(atan2Safe(it.y - fit.second, it.x - fit.first)).toFloat() }
+        // 过滤异常离群点
+        val sorted = angles.sorted()
+        val a0 = sorted.first()
+        val a1 = sorted.last()
+        if (a1 - a0 < 20f || a1 - a0 > 160f) return defaultGeometry(settings, screenW, screenH)
+        return ArcGeometry(fit.first, fit.second, fit.third, a0, a1)
+    }
+
+    fun computePositions(
+        settings: AppSettings,
+        side: GestureSide,
+        screenW: Int,
+        screenH: Int,
+        density: Float,
+        count: Int,
+        detectedCenters: List<PointF>? = null
+    ): List<PointF> {
+        val n = count.coerceIn(1, 8)
+        val diameter = settings.buttonDiameterDp * density
+        val half = diameter / 2f
+        val margin = 8f * density
+
+        if (settings.layoutMode == "GRID") {
+            return gridPositions(settings, side, screenW, screenH, density, n, half)
+        }
+
+        // 纯日志模型：不再依赖无障碍节点拟合，直接使用 Tasker 六点标定拱形
+        val geo = defaultGeometry(settings, screenW, screenH)
+
+        val radius = max(80f * density, geo.radius + settings.arcOffsetDp * density)
+        val positions = ArrayList<PointF>(n)
+        for (i in 0 until n) {
+            val t = if (n == 1) 0.5f else i.toFloat() / (n - 1)
+            val angle = geo.startAngle + (geo.endAngle - geo.startAngle) * t
+            val rad = angle.toDouble() * PI / 180.0
+            var x = geo.cx + radius * cos(rad).toFloat()
+            val y = geo.cy + radius * sin(rad).toFloat()
+            if (side == GestureSide.RIGHT) x = screenW - x
+            positions.add(PointF(
+                x.coerceIn(half + margin, screenW - half - margin),
+                y.coerceIn(half + margin, screenH - half - margin)
+            ))
+        }
+        return positions
+    }
+
+    /** 参考 GestureEVO WheelGridGeometry：矩形网格模式，可设置列数 */
+    private fun gridPositions(
+        settings: AppSettings, side: GestureSide,
+        screenW: Int, screenH: Int, density: Float, count: Int, half: Float
+    ): List<PointF> {
+        val diameter = settings.buttonDiameterDp * density
+        val gap = 12f * density
+        val cell = diameter + gap
+        val columns = settings.gridColumns.coerceIn(1, 8).coerceAtMost(count)
+        val rows = ceil(count.toFloat() / columns).toInt()
+        val gridW = diameter + (columns - 1) * cell
+        val gridH = diameter + (rows - 1) * cell
+        val margin = 18f * density
+        val left = if (side == GestureSide.LEFT) margin else screenW - margin - gridW
+        val bottom = screenH - margin - gridH
+        val result = ArrayList<PointF>(count)
+        for (i in 0 until count) {
+            val col = i % columns
+            val row = i / columns
+            val x = if (side == GestureSide.LEFT) left + col * cell + half
+                    else left + (columns - 1 - col) * cell + half
+            val y = bottom + (rows - 1 - row) * cell + half
+            result.add(PointF(x.coerceIn(half, screenW - half), y.coerceIn(half, screenH - half)))
+        }
+        return result
+    }
+
+    private fun atan2Safe(y: Float, x: Float): Double = kotlin.math.atan2(y.toDouble(), x.toDouble())
+
+    /**
+     * 从原生手势按钮中心点拟合拱形（统一镜像到左侧坐标系），带离群点剔除与几何合理性校验。
+     * 仅用于校准圆心/半径/角度，不参与手势出现与消失的判定。
+     */
+    fun fitFromDetectedPoints(
+        detectedCenters: List<PointF>,
+        side: GestureSide,
+        screenW: Int,
+        screenH: Int
+    ): CalibrationResult? {
+        if (detectedCenters.size < 4) return null
+        var pts = detectedCenters.map { p ->
+            PointF(if (side == GestureSide.RIGHT) screenW - p.x else p.x, p.y)
+        }
+        val first = fitCircle(pts) ?: return null
+        // 剔除偏离拟合圆超过 16% 半径的离群点后重新拟合
+        val inliers = pts.filter { p ->
+            val dx = (p.x - first.first).toDouble(); val dy = (p.y - first.second).toDouble()
+            val d = sqrt(dx * dx + dy * dy)
+            kotlin.math.abs(d - first.third) <= first.third * 0.16
+        }
+        if (inliers.size >= 4) pts = inliers
+        val fit = fitCircle(pts) ?: return null
+        val (cx, cy, radius) = fit
+        if (radius < screenW * 0.2f || radius > screenW * 1.6f) return null
+        if (cy < screenH * 0.45f || cy > screenH * 1.8f) return null
+        val angles = pts.map { Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat() }
+        val a0 = angles.minOrNull() ?: return null
+        val a1 = angles.maxOrNull() ?: return null
+        val span = a1 - a0
+        if (span < 20f || span > 160f) return null
+        val maxResidual = pts.maxOf { p ->
+            val dx = (p.x - cx).toDouble(); val dy = (p.y - cy).toDouble()
+            val d = sqrt(dx * dx + dy * dy)
+            kotlin.math.abs(d - radius).toFloat()
+        }
+        if (maxResidual > radius * 0.12f) return null
+        return CalibrationResult(ArcGeometry(cx, cy, radius, a0, a1), pts.size, maxResidual)
+    }
+
+    /** 最小二乘拟合圆：解 2cx + c = ... 的 3x3 线性方程组 */
+    internal fun fitCircle(points: List<PointF>): Triple<Float, Float, Float>? {
+        var sxx = 0.0; var sxy = 0.0; var syy = 0.0
+        var sx = 0.0; var sy = 0.0; var n = 0.0
+        var sxxx = 0.0; var syyy = 0.0; var sxxy = 0.0; var sxyy = 0.0
+        for (p in points) {
+            val x = p.x.toDouble(); val y = p.y.toDouble()
+            sxx += x * x; sxy += x * y; syy += y * y
+            sx += x; sy += y; n += 1
+            sxxx += x * x * x; syyy += y * y * y
+            sxxy += x * x * y; sxyy += x * y * y
+        }
+        val a = doubleArrayOf(2 * sxx, 2 * sxy, sx,
+                              2 * sxy, 2 * syy, sy,
+                              sx, sy, n)
+        val b = doubleArrayOf(sxxx + sxyy, sxxy + syyy, sxx + syy)
+        val sol = solve3(a, b) ?: return null
+        val cx = sol[0].toFloat(); val cy = sol[1].toFloat()
+        val c = sol[2]
+        val r2 = c + cx * cx + cy * cy
+        if (r2 <= 0) return null
+        return Triple(cx, cy, sqrt(r2).toFloat())
+    }
+
+    /** 高斯消元解 3x3 线性方程组 */
+    private fun solve3(m: DoubleArray, b: DoubleArray): DoubleArray? {
+        val mat = Array(3) { i -> DoubleArray(4) { j -> if (j < 3) m[i * 3 + j] else b[i] } }
+        for (col in 0..2) {
+            var pivot = col
+            for (row in col + 1..2) {
+                if (kotlin.math.abs(mat[row][col]) > kotlin.math.abs(mat[pivot][col])) pivot = row
+            }
+            if (kotlin.math.abs(mat[pivot][col]) < 1e-9) return null
+            val tmp = mat[col]; mat[col] = mat[pivot]; mat[pivot] = tmp
+            val div = mat[col][col]
+            for (j in col..3) mat[col][j] /= div
+            for (row in 0..2) {
+                if (row == col) continue
+                val factor = mat[row][col]
+                for (j in col..3) mat[row][j] -= factor * mat[col][j]
+            }
+        }
+        return doubleArrayOf(mat[0][3], mat[1][3], mat[2][3])
+    }
+
+    /** 仅用于预览：把 Tasker 的 6 个原始点按当前屏幕归一化 */
+    fun taskerReferencePoints(screenW: Int, screenH: Int, side: GestureSide): List<PointF> {
+        val ref = listOf(53f to 1530f, 208f to 1580f, 347f to 1662f,
+                         462f to 1775f, 545f to 1915f, 595f to 2070f)
+        return ref.map { (x, y) ->
+            val px = x / 1080f * screenW
+            PointF(if (side == GestureSide.RIGHT) screenW - px else px, y / 2340f * screenH)
+        }
+    }
+}

@@ -1,0 +1,318 @@
+package com.flyme.gesturearch
+
+import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
+import kotlin.math.roundToInt
+
+/**
+ * 纯日志手势状态机（严格对应 Tasker 脚本 Flyme手势增强.prj.xml）：
+ * 1) SystemGesture-BottomPressDetect 的 [-1] ACTION_DOWN + x 坐标 -> 判定 Left/Right，并关闭「点击空白」监听
+ * 2) com.flyme.ACTION_STOP_ONE_HANDED 广播 -> 若已有左右值则显示对应侧拱形按钮，随后清空左右值，
+ *    并延迟 blankTouchDelayMs（Tasker 为 400ms）后启用「点击空白」监听
+ * 3) SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing -> 在空白监听启用期间点击空白，
+ *    立即关闭「点击空白」监听（单次触发）并收起全部增强按钮
+ *
+ * 无障碍服务不再参与「手势是否出现/消失」的判定，仅作为悬浮窗绘制的可选回退通道。
+ */
+object GestureCoordinator {
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var side: GestureSide? = null
+    @Volatile private var sideTimeMs = 0L
+    @Volatile private var shownAtMs = 0L
+    /** 对应 Tasker 的「手势增强_点击空白处理」Profile 是否启用 */
+    @Volatile private var blankTouchArmed = false
+    @Volatile private var suppressUntilMs = 0L
+    @Volatile private var suppressSetAtMs = 0L
+    @Volatile var foregroundPackage: String? = null
+        private set
+
+    private var armRunnable: Runnable? = null
+    private var hideRunnable: Runnable? = null
+    private var blankCloseRunnable: Runnable? = null
+
+    fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
+
+    private fun suppressFor(ms: Long) {
+        val now = System.currentTimeMillis()
+        suppressSetAtMs = now
+        suppressUntilMs = now + ms
+    }
+
+    private fun cancelArm() {
+        armRunnable?.let { handler.removeCallbacks(it) }
+        armRunnable = null
+    }
+
+    private fun cancelBlankClose() {
+        blankCloseRunnable?.let { handler.removeCallbacks(it) }
+        blankCloseRunnable = null
+    }
+
+    /** 无障碍服务连接/断开：仅用于登记悬浮窗绘制的回退通道 */
+    fun registerService(service: AccessibilityService?) {
+        OverlayController.registerFallbackService(service)
+        if (service == null) EventHub.log("无障碍", "INFO", "无障碍回退通道已断开")
+    }
+
+    /** 日志监听停止：清空左右值与待启用的空白监听，收起增强按钮 */
+    fun onMonitorStopped() {
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelHide()
+        suppressFor(600L)
+        clearSide()
+        OverlayController.dismiss(immediate = true)
+        EventHub.log("手势", "INFO", "日志监听已停止 -> 清除状态并收起增强按钮")
+    }
+
+    /** 可选兜底硬超时：autoHideMs=0 时完全跟随系统手势，不按时长强制收起 */
+    fun checkHardTimeout() {
+        if (!OverlayController.isShowing) return
+        val timeout = SettingsStore.get().autoHideMs
+        if (timeout <= 0L) return
+        if (System.currentTimeMillis() - shownAtMs >= timeout.coerceIn(3_000L, 120_000L)) {
+            forceDismissAll("手势显示超时")
+        }
+    }
+
+    private fun forceDismissAll(reason: String) {
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelHide()
+        suppressFor(1_500L)
+        clearSide()
+        OverlayController.dismiss(immediate = true)
+        EventHub.log("手势", "INFO", "$reason -> 强制收起增强按钮")
+    }
+
+    /** ① 左右判定（Tasker Profile 56）：同时禁用点击空白监听，等待显示广播 */
+    fun onSideDetected(detected: GestureSide, x: Int) {
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelHide()
+        suppressUntilMs = 0L
+        recordSide(detected, "logcat x=$x")
+        EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> 关闭「点击空白」监听，等待显示广播")
+    }
+
+    /** ② 显示触发（Tasker Profile 82 / Task 83）：有左右值才显示，显示后清空左右值并延迟启用空白监听 */
+    fun onStopBroadcast() {
+        val settings = SettingsStore.get()
+        val s = side
+        if (s == null) {
+            val sinceShown = System.currentTimeMillis() - shownAtMs
+            val msg = if (shownAtMs > 0L && sinceShown in 0..500L) {
+                "同批 ACTION_STOP_ONE_HANDED 广播已处理 -> 去重忽略"
+            } else {
+                "收到 ACTION_STOP_ONE_HANDED 广播，但尚未判定左右值 -> 忽略"
+            }
+            EventHub.log("手势", "DEBUG", msg)
+            return
+        }
+        if (isSuppressed() || !settings.enabled) {
+            EventHub.log("手势", "DEBUG", "收到显示广播，但处于收起保护期或未启用 -> 忽略")
+            clearSide()
+            return
+        }
+        val actions = settings.buttonsFor(s, foregroundPackage)
+        if (actions.none { it.enabled }) {
+            EventHub.log("手势", "DEBUG", "收到显示广播，但${s.display}没有启用的按钮")
+            clearSide()
+            return
+        }
+        if (OverlayController.isShowing && OverlayController.lastSide == s) {
+            EventHub.log("手势", "DEBUG", "同侧增强按钮已显示，不重复创建")
+            clearSide()
+            return
+        }
+        cancelBlankClose()
+        OverlayController.show(App.appContext, s, actions, null)
+        // 仅首次引导/手动校准待命中时读取原生按钮几何，不参与任何显隐判定
+        ArcCalibrator.onPanelShown()
+        shownAtMs = System.currentTimeMillis()
+        val visibleCount = actions.count { it.enabled }.coerceAtMost(settings.buttonCount)
+        EventHub.log("手势", "INFO", "ACTION_STOP_ONE_HANDED -> 显示${s.display} 拱形按钮 ×$visibleCount")
+        // Tasker Task 83 末尾清除 %S_手势增强_左右值
+        clearSide()
+        // Tasker Task 18：等待 400ms 再启用「手势增强_点击空白处理」Profile
+        blankTouchArmed = false
+        cancelArm()
+        if (settings.closeOnBlankTouch) {
+            val delay = settings.blankTouchDelayMs.coerceIn(0L, 2_000L)
+            armRunnable = Runnable {
+                armRunnable = null
+                if (OverlayController.isShowing) {
+                    blankTouchArmed = true
+                    EventHub.log("手势", "DEBUG", "点击空白监听已启用（延迟 ${delay}ms）")
+                }
+            }.also { handler.postDelayed(it, delay) }
+        }
+    }
+
+    /**
+     * ③ 点击空白关闭（Tasker Profile 84 / Task 64）：仅监听启用期间响应一次。
+     *
+     * 同一次 ACTION_DOWN 的 BLANK 日志通常比 SIDE 日志早 5~20ms 到达：
+     * 新手势起点不能按屏幕边缘坐标猜测（会误伤拱形按钮区域内的取消点击），
+     * 而是短暂等待 SIDE 日志；若收到 SIDE，onSideDetected 会取消本关闭任务。
+     */
+    fun onBlankTouch(raw: String = "") {
+        val settings = SettingsStore.get()
+        if (!blankTouchArmed || !settings.closeOnBlankTouch || !OverlayController.isShowing) {
+            EventHub.log("手势", "DEBUG", "忽略空白触摸（未显示或空白监听未启用）")
+            return
+        }
+        // 只把带 ACTION_DOWN 的 MotionEvent 当作空白点击，结果行/抬起事件不参与关闭
+        if (raw.isNotBlank() && !raw.contains("ACTION_DOWN", ignoreCase = true)) return
+        if (OverlayController.buttonPressed ||
+            System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
+        ) {
+            EventHub.log("手势", "DEBUG", "正在点击增强按钮，忽略空白触摸关闭")
+            return
+        }
+        cancelBlankClose()
+        blankCloseRunnable = Runnable {
+            blankCloseRunnable = null
+            if (!blankTouchArmed || !OverlayController.isShowing) return@Runnable
+            // Tasker Profile 84 触发后立即禁用自身：只响应一次
+            blankTouchArmed = false
+            cancelArm()
+            cancelHide()
+            suppressFor(800L)
+            clearSide()
+            EventHub.log("手势", "INFO", "点击空白 -> 同步关闭增强按钮并关闭空白监听")
+            OverlayController.dismiss(immediate = true)
+        }.also { handler.postDelayed(it, 60L) }
+    }
+
+    /** 点击 Flyme 原生快捷按钮（仅在无障碍回退通道开启时可能收到），兜底收起增强栏 */
+    fun onSystemGestureButtonClicked() {
+        if (!OverlayController.isShowing) return
+        EventHub.log("手势", "INFO", "检测到 Flyme 原生快捷按钮被点击")
+        forceDismissAll("系统手势按钮已点击")
+    }
+
+    /** 点击任一增强快捷按钮：先关闭空白监听，再立即收起整个增强手势栏 */
+    fun onActionClicked(label: String) {
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelHide()
+        suppressFor(1_500L)
+        clearSide()
+        OverlayController.dismiss(immediate = true)
+        EventHub.log("手势", "INFO", "点击「$label」-> 立即收起整个增强手势栏并关闭空白监听")
+    }
+
+    /** 前台包名只用于选择按应用区分的按钮组，不参与手势结束判定 */
+    fun setForegroundPackage(pkg: String?) {
+        if (pkg != foregroundPackage && !pkg.isNullOrBlank()) {
+            EventHub.log("手势", "DEBUG", "前台应用：$pkg（按包名匹配应用专属按钮组）")
+        }
+        foregroundPackage = pkg
+    }
+
+    /** 预览 / 调试：手动显示指定侧按钮 */
+    fun previewSide(target: GestureSide) {
+        val settings = SettingsStore.get()
+        val actions = settings.buttonsFor(target, foregroundPackage)
+        OverlayController.show(App.appContext, target, actions, null)
+        shownAtMs = System.currentTimeMillis()
+    }
+
+    private fun recordSide(newSide: GestureSide, reason: String) {
+        side = newSide
+        sideTimeMs = System.currentTimeMillis()
+        EventHub.log("手势", "INFO", "判定为${newSide.display}（$reason）")
+    }
+
+    private fun clearSide() {
+        side = null
+        sideTimeMs = 0L
+    }
+
+    fun currentSide(): GestureSide? {
+        val s = side
+        return if (s != null && System.currentTimeMillis() - sideTimeMs <= SettingsStore.get().sideTtlMs) s else null
+    }
+
+    private fun scheduleHide(delayMs: Long, reason: String) {
+        cancelHide()
+        hideRunnable = Runnable {
+            hideRunnable = null
+            blankTouchArmed = false
+            cancelArm()
+            OverlayController.dismiss(immediate = true)
+            EventHub.log("手势", "INFO", "$reason -> 关闭增强按钮")
+        }.also { handler.postDelayed(it, delayMs) }
+    }
+
+    private fun cancelHide() {
+        hideRunnable?.let { handler.removeCallbacks(it) }
+        hideRunnable = null
+    }
+
+    enum class MatchKind { SIDE, STOP, BLANK }
+
+    /** 精确规则 + 宽松规则：兼容不同 Flyme 版本 SystemGesture 日志的细微差异 */
+    fun matchLogKind(tag: String, message: String, s: AppSettings): MatchKind? {
+        if (tag == s.logTagSide && message.contains(s.logMsgSide)) return MatchKind.SIDE
+        if (tag == s.logTagStop && message.contains(s.logMsgStop)) return MatchKind.STOP
+        if (tag == s.logTagBlank && message.contains(s.logMsgBlank)) return MatchKind.BLANK
+        if (!s.logLooseMatch) return null
+        val t = tag.lowercase()
+        val m = message.lowercase()
+        if (t.contains("bottompressdetect") &&
+            m.contains("notifygesturepretriggerbefore") &&
+            m.contains("[-1]") && m.contains("action_down")) {
+            return MatchKind.SIDE
+        }
+        // 排除本应用通过 am broadcast 自行发出的广播（from shell），避免自触发显示
+        if (m.contains("com.flyme.action_stop_one_handed") && !m.contains("from shell")) return MatchKind.STOP
+        if (t.contains("mzphonewindowmanager") && m.contains("interceptmotionbeforequeueing")) {
+            return MatchKind.BLANK
+        }
+        return null
+    }
+
+    fun onLogEntry(tag: String, message: String, settings: AppSettings, width: Int) {
+        // logcat 读取线程调用：统一转到主线程处理，避免与悬浮窗操作并发竞争
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { onLogEntry(tag, message, settings, width) }
+            return
+        }
+        when (matchLogKind(tag, message, settings)) {
+            MatchKind.SIDE -> {
+                val patterns = listOfNotNull(
+                    runCatching { Regex(settings.logXRegex) }.getOrNull(),
+                    Regex("x=(-?[\\d.]+)"),
+                    Regex("x:\\s*(-?[\\d.]+)")
+                )
+                val x = patterns.firstNotNullOfOrNull { regex ->
+                    regex.find(message)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.roundToInt()
+                }
+                if (x != null) {
+                    val threshold = (width * settings.sideThresholdRatio).roundToInt()
+                    val detected = if (x < threshold) GestureSide.LEFT else GestureSide.RIGHT
+                    EventHub.emit(GestureEvent.SideDetected(detected, x, message))
+                    onSideDetected(detected, x)
+                } else {
+                    EventHub.log("手势", "WARN", "命中手势日志但未提取到 x 坐标：[$tag] ${message.take(180)}")
+                }
+            }
+            MatchKind.STOP -> {
+                EventHub.emit(GestureEvent.StopBroadcast(message))
+                onStopBroadcast()
+            }
+            MatchKind.BLANK -> {
+                EventHub.emit(GestureEvent.BlankTouch(message))
+                onBlankTouch(message)
+            }
+            null -> Unit
+        }
+    }
+}

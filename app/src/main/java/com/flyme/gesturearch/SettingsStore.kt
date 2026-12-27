@@ -1,0 +1,127 @@
+package com.flyme.gesturearch
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.google.gson.Gson
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+
+object SettingsStore {
+    private const val PREF_NAME = "flyme_gesture_arch"
+    private const val KEY_SETTINGS = "settings_json"
+    private const val KEY_SPEED_MIGRATED = "speed_migrated_v1"
+    private const val KEY_FOLLOW_MIGRATED = "follow_migrated_v1"
+    private const val KEY_LOGIC_MIGRATED = "log_only_logic_v2"
+    private const val KEY_PLUS_MIGRATED = "plus_mode_v3"
+    private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
+    private val gson: Gson = GsonBuilder().serializeNulls().create()
+    private lateinit var prefs: SharedPreferences
+
+    @Volatile
+    private var cached: AppSettings = AppSettings()
+
+    fun init(context: Context) {
+        prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        cached = load()
+        // 覆盖安装时把旧版 180ms 动画迁移为即时显示/收起（仍可在设置里自行调回）
+        if (!prefs.getBoolean(KEY_SPEED_MIGRATED, false)) {
+            cached.animationDurationMs = 0L
+            prefs.edit().putBoolean(KEY_SPEED_MIGRATED, true).apply()
+            save(cached)
+        }
+        // Flyme 原生六键会常驻直到交互结束，覆盖安装时取消旧版 6 秒硬超时
+        if (!prefs.getBoolean(KEY_FOLLOW_MIGRATED, false)) {
+            if (cached.autoHideMs in 3_000L..15_000L) cached.autoHideMs = 0L
+            prefs.edit().putBoolean(KEY_FOLLOW_MIGRATED, true).apply()
+            save(cached)
+        }
+        // V2：回归 Tasker 纯日志判定，默认使用悬浮窗权限绘制，400ms 空白点击门控，阈值 500/1080
+        if (!prefs.getBoolean(KEY_LOGIC_MIGRATED, false)) {
+            cached.overlayMode = "ALERT_WINDOW"
+            cached.blankTouchDelayMs = 400L
+            cached.sideThresholdRatio = 0.463f
+            cached.closeOnBlankTouch = true
+            prefs.edit().putBoolean(KEY_LOGIC_MIGRATED, true).apply()
+            save(cached)
+        }
+        // V3：改为「空白 + 号逐步添加」双弧布局（内弧最多 3，外弧按 GestureEVO Ring 动态扩展）
+        if (!prefs.getBoolean(KEY_PLUS_MIGRATED, false)) {
+            cached.plusMode = true
+            cached.innerMaxCount = 3
+            cached.outerMaxRings = 4
+            cached.outerSweepAngle = 90f
+            cached.innerLeftButtons.clear()
+            cached.outerLeftButtons.clear()
+            cached.innerRightButtons.clear()
+            cached.outerRightButtons.clear()
+            prefs.edit().putBoolean(KEY_PLUS_MIGRATED, true).apply()
+            save(cached)
+        }
+    }
+
+    fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
+
+    fun markOnboardingDone() {
+        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, true).apply()
+    }
+
+    fun resetOnboarding() {
+        prefs.edit().putBoolean(KEY_ONBOARDING_DONE, false).apply()
+    }
+
+    fun get(): AppSettings = cached
+
+    fun save(settings: AppSettings = cached) {
+        cached = settings
+        prefs.edit().putString(KEY_SETTINGS, gson.toJson(settings)).apply()
+    }
+
+    fun reset(): AppSettings {
+        val fresh = AppSettings()
+        save(fresh)
+        return fresh
+    }
+
+    private fun load(): AppSettings {
+        val raw = prefs.getString(KEY_SETTINGS, null) ?: return AppSettings()
+        return try {
+            val defaults = gson.toJsonTree(AppSettings()) as JsonObject
+            val saved = JsonParser.parseString(raw) as? JsonObject ?: return AppSettings()
+            mergeMissing(defaults, saved)
+            gson.fromJson(defaults, AppSettings::class.java) ?: AppSettings()
+        } catch (e: Exception) {
+            EventHub.log("设置", "WARN", "读取配置失败，已恢复默认：${e.message}")
+            AppSettings()
+        }
+    }
+
+    /** 为旧版本配置补齐新增的默认字段，避免 Gson 跳过构造函数导致字段为 0/null */
+    private fun mergeMissing(defaults: JsonObject, saved: JsonObject) {
+        for (key in defaults.keySet()) {
+            val def = defaults.get(key)
+            if (!saved.has(key) || saved.get(key).isJsonNull) {
+                defaults.add(key, def)
+            } else if (def.isJsonObject && saved.get(key).isJsonObject) {
+                mergeMissing(def.asJsonObject, saved.get(key).asJsonObject)
+            } else {
+                defaults.add(key, saved.get(key))
+            }
+        }
+    }
+
+    fun exportJson(): String = gson.toJson(cached)
+
+    fun importJson(json: String): Boolean { return try {
+        val defaults = gson.toJsonTree(AppSettings()) as JsonObject
+        val incoming = JsonParser.parseString(json) as? JsonObject ?: return false
+        mergeMissing(defaults, incoming)
+        val parsed = gson.fromJson(defaults, AppSettings::class.java) ?: return false
+        save(parsed)
+        true
+    } catch (e: Exception) {
+        EventHub.log("设置", "ERROR", "导入配置失败：${e.message}")
+        false
+    } }
+}
