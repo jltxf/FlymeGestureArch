@@ -135,7 +135,7 @@ class MainActivity : Activity() {
         val index = intent.getIntExtra("edit_index", -1)
         val z = runCatching { ArcZone.valueOf(zone) }.getOrNull() ?: return
         val s = runCatching { GestureSide.valueOf(side) }.getOrNull() ?: GestureSide.LEFT
-        // ＋号显式标记新增，并统一把插入位置设为列表末尾，避免禁用图标/应用专属组造成索引错位
+        // ＋号显式标记新增，并统一把插入位置设为列表末尾，避免禁用图标造成索引错位
         val list = SettingsStore.get().buttonsFor(s, z)
         val create = intent?.getBooleanExtra("edit_create", false) == true || index >= list.size
         val targetIndex = if (create) list.size else index.coerceAtLeast(0)
@@ -440,7 +440,7 @@ class MainActivity : Activity() {
         val zoneCard = card(this,
             "编辑轮盘组（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
         )
-        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，只按当前侧别镜像轮盘位置；初始均为空白，各显示一个＋号。", 12f))
+        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，不区分前台应用，只按当前侧别镜像轮盘位置；初始均为空白，各显示一个＋号。", 12f))
         zoneCard.addView(label(this, "点预览后在屏幕上直接点＋号，即可跳转到「动作设置」→「选择要触发的事件」添加图标；配置参考 GestureEVO。", 12f))
         zoneCard.addView(row(this,
             primaryButton(this, "预览左侧轮盘") { ensureAccessibilityForPreview(GestureSide.LEFT) },
@@ -449,21 +449,39 @@ class MainActivity : Activity() {
         ))
         for (zone in listOf(ArcZone.INNER, ArcZone.OUTER)) {
             val list = s.buttonsFor(GestureSide.LEFT, zone)
-            zoneCard.addView(row(this,
-                label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 12f).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                },
-                Button(this).apply {
-                    text = "管理"; textSize = 11f
-                    setOnClickListener { ActionSetupPages.openZoneManager(this@MainActivity, GestureSide.LEFT, zone) }
-                },
-                Button(this).apply {
-                    text = "＋添加"; textSize = 11f
-                    setOnClickListener {
-                        ActionSetupPages.openActionSetup(this@MainActivity, GestureSide.LEFT, zone, list.size, true)
-                    }
+            // 竖向条目 + 固定宽度按钮，避免 Button 默认最小宽度把文字列挤成 0 宽
+            val entry = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(this@MainActivity, 10f), dp(this@MainActivity, 8f), dp(this@MainActivity, 10f), dp(this@MainActivity, 6f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(this@MainActivity, 10f).toFloat()
+                    setColor(Color.rgb(241, 245, 249))
                 }
-            ))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(this@MainActivity, 8f)) }
+            }
+            entry.addView(label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 13f))
+            val ops = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            fun op(text: String, onClick: () -> Unit) {
+                ops.addView(Button(this@MainActivity).apply {
+                    this.text = text
+                    textSize = 12f
+                    minWidth = 0; minimumWidth = 0
+                    minHeight = 0; minimumHeight = 0
+                    setPadding(0, 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 96f), dp(this@MainActivity, 34f)).apply {
+                        setMargins(0, dp(this@MainActivity, 4f), dp(this@MainActivity, 8f), 0)
+                    }
+                    setOnClickListener { onClick() }
+                })
+            }
+            op("管理") { ActionSetupPages.openZoneManager(this@MainActivity, GestureSide.LEFT, zone) }
+            op("＋添加") {
+                ActionSetupPages.openActionSetup(this@MainActivity, GestureSide.LEFT, zone, list.size, true)
+            }
+            entry.addView(ops)
+            zoneCard.addView(entry)
         }
         zoneCard.addView(row(this,
             primaryButton(this, "恢复示例按钮") {
@@ -477,43 +495,6 @@ class MainActivity : Activity() {
             }
         ))
         box.addView(zoneCard)
-
-        val overrideCard = card(this, "按应用区分轮盘组（对应 Tasker 包名判断）")
-        overrideCard.addView(label(this, "已配置 ${s.appOverrides.size} 个应用覆盖规则；当某应用位于前台时优先使用其专属按钮组，左右侧仍是同一套。", 12f))
-        s.appOverrides.keys.toList().forEach { pkg ->
-            val row = row(this,
-                label(this, pkg, 12f).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                },
-                Button(this).apply {
-                    text = "编辑"; textSize = 11f
-                    setOnClickListener { editAppOverride(pkg) }
-                },
-                Button(this).apply {
-                    text = "删除"; textSize = 11f
-                    setOnClickListener {
-                        s.appOverrides.remove(pkg); SettingsStore.save(); switchTab(1)
-                    }
-                }
-            )
-            overrideCard.addView(row)
-        }
-        overrideCard.addView(primaryButton(this, "＋ 添加应用专属规则") {
-            val input = editText(this, GestureCoordinator.foregroundPackage.orEmpty(), "输入应用包名，例如 com.tencent.mm")
-            AlertDialog.Builder(this).setTitle("添加应用专属按钮组").setView(input)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("添加") { _, _ ->
-                    val pkg = input.text.toString().trim()
-                    if (pkg.isNotEmpty()) {
-                        if (!s.appOverrides.containsKey(pkg)) {
-                            s.appOverrides[pkg] = AppOverride(packageName = pkg)
-                            SettingsStore.save()
-                        }
-                        editAppOverride(pkg)
-                    }
-                }.show()
-        })
-        box.addView(overrideCard)
 
         val io = card(this, "配置备份")
         io.addView(row(this,
@@ -540,23 +521,6 @@ class MainActivity : Activity() {
             }
         ))
         box.addView(io)
-    }
-
-    private fun editAppOverride(pkg: String) {
-        val s = SettingsStore.get()
-        val ov = s.appOverrides[pkg] ?: return
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(this@MainActivity, 12f), 0, dp(this@MainActivity, 12f), 0)
-        }
-        val scroll = ScrollView(this).apply {
-            addView(box)
-        }
-        box.addView(checkBox(this, "启用 $pkg 专属规则", ov.enabled) { ov.enabled = it; SettingsStore.save() })
-        box.addView(label(this, "该应用在前台时，左右侧系统手势都显示这一套图标。", 12f))
-        box.addView(ButtonEditor.buildListEditor(this, "应用专属按钮（左右统一）", ov.buttons) { SettingsStore.save() })
-        AlertDialog.Builder(this).setTitle("编辑 $pkg").setView(scroll)
-            .setPositiveButton("完成") { _, _ -> SettingsStore.save(); switchTab(1) }.show()
     }
 
     private fun buildRulesTab(box: LinearLayout) {
@@ -694,8 +658,7 @@ class MainActivity : Activity() {
 
     private fun testSmallWindowLaunch() {
         val s = SettingsStore.get()
-        val allButtons = s.innerButtons + s.outerButtons +
-            s.appOverrides.values.flatMap { it.buttons }
+        val allButtons = s.innerButtons + s.outerButtons
         val pkg = allButtons.firstOrNull {
             it.type == ActionType.OPEN_APP || it.type == ActionType.OPEN_APP_SMALL_WINDOW
         }?.value?.takeIf { it.contains('.') } ?: "com.tencent.mm"

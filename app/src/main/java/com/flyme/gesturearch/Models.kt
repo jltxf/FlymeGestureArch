@@ -67,7 +67,7 @@ data class QuickAction(
     )
 }
 
-/** 按前台应用包名覆盖统一按钮组（对应 Tasker 中「通过包名判断，执行显示该应用特定的按钮」） */
+/** 旧版「按前台应用包名覆盖按钮组」的数据结构。功能已关闭，仅保留用于兼容旧配置 JSON 的导入/覆盖安装 */
 data class AppOverride(
     var packageName: String = "",
     var enabled: Boolean = true,
@@ -129,17 +129,15 @@ data class AppSettings(
     // 旧版右侧配置，只在覆盖安装合并时读取一次
     @SerializedName("innerRightButtons") var legacyInnerRightButtons: MutableList<QuickAction> = mutableListOf(),
     @SerializedName("outerRightButtons") var legacyOuterRightButtons: MutableList<QuickAction> = mutableListOf(),
+    // 旧版「按应用区分轮盘组」配置，功能已关闭；保留字段只为兼容旧配置 JSON，不再参与任何判定
     var appOverrides: MutableMap<String, AppOverride> = mutableMapOf()
 ) {
     fun buttonsFor(side: GestureSide, zone: ArcZone): MutableList<QuickAction> =
         if (zone == ArcZone.INNER) innerButtons else outerButtons
 
-    /** 优先按前台应用专属按钮组；没有专属配置时才用统一的内外弧合并 */
-    fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> {
-        val override = foregroundPackage?.let { appOverrides[it] }
-        if (override != null && override.enabled && override.buttons.isNotEmpty()) return override.buttons
-        return buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
-    }
+    /** 左右侧、所有前台应用统一使用同一套图标（内弧 + 外弧）；foregroundPackage 仅保留参数兼容 */
+    fun buttonsFor(side: GestureSide, foregroundPackage: String?): List<QuickAction> =
+        buttonsFor(side, ArcZone.INNER) + buttonsFor(side, ArcZone.OUTER)
 
     fun countFor(side: GestureSide, foregroundPackage: String?): Int =
         buttonsFor(side, foregroundPackage).size.coerceAtMost(buttonCount)

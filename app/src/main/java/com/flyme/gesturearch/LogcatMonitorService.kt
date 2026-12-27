@@ -47,7 +47,7 @@ class LogcatMonitorService : Service() {
     private fun startReader() {
         readerThread?.interrupt()
         foregroundTicker?.interrupt()
-        // 通过 Shizuku shell 读取前台包名，用于按应用切换按钮组（无需无障碍服务）
+        // 通过 Shizuku shell 读取前台包名，仅用于诊断日志（无需无障碍服务）
         foregroundTicker = Thread({
             while (!stopped) {
                 try {

@@ -111,7 +111,7 @@ object ShizukuBridge {
         }
     }
 
-    /** 通过 Shizuku shell 读取当前前台包名，替代无障碍事件用于按应用切换按钮组 */
+    /** 通过 Shizuku shell 读取当前前台包名，仅用于诊断日志（轮盘组不区分应用） */
     fun currentForegroundPackage(): String? {
         if (!isPermissionGranted()) return null
         val r = execShell(

@@ -235,10 +235,10 @@ object GestureCoordinator {
         EventHub.log("手势", "INFO", "点击「$label」-> 立即收起整个增强手势栏并关闭空白监听")
     }
 
-    /** 前台包名只用于选择按应用区分的按钮组，不参与手势结束判定 */
+    /** 前台包名只作诊断记录，不参与轮盘组选择与手势结束判定 */
     fun setForegroundPackage(pkg: String?) {
         if (pkg != foregroundPackage && !pkg.isNullOrBlank()) {
-            EventHub.log("手势", "DEBUG", "前台应用：$pkg（按包名匹配应用专属按钮组）")
+            EventHub.log("手势", "DEBUG", "前台应用：$pkg（轮盘组不区分应用）")
         }
         foregroundPackage = pkg
     }

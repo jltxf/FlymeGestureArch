@@ -108,53 +108,93 @@ object ActionSetupPages {
         box.addView(hint(activity,
             "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "区域3 最多 $limit 个" else "区域1 按 GestureEVO 环容量动态扩展：${caps.joinToString("+")}（${caps.size} 环）"}"
         ))
-        val card = tile(activity, "已添加的动作")
+        val card = tile(activity, "已添加的动作（${list.size}）")
         list.forEachIndexed { idx, action ->
-            val row = LinearLayout(activity).apply {
+            // 不使用 layout_weight：Flyme 主题下 Button 默认最小宽度较大，会把文字列压成 0 宽，
+            // 导致文字逐字换行撑高整行、末尾按钮被挤出屏幕（旧版「界面是空的」根因）
+            val item = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(activity, 12f), dp(activity, 10f), dp(activity, 12f), dp(activity, 8f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(activity, 12f).toFloat()
+                    setColor(Color.rgb(252, 244, 241))
+                    setStroke(1, Color.rgb(230, 202, 196))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
+            }
+            item.addView(TextView(activity).apply {
+                text = "${idx + 1}. ${action.icon}  ${action.label}"
+                textSize = 16f
+                setTextColor(if (action.enabled) TEXT else SUB)
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            })
+            item.addView(TextView(activity).apply {
+                val param = if (action.value.isBlank()) "" else " · ${action.value}"
+                val state = if (action.enabled) "" else " · 已禁用"
+                text = "${action.type.display}$param$state"
+                textSize = 12f
+                setTextColor(SUB)
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            })
+            val buttons = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(0, dp(activity, 6f), 0, dp(activity, 6f))
+                setPadding(0, dp(activity, 8f), 0, 0)
             }
-            row.addView(TextView(activity).apply {
-                text = "${action.icon}  ${action.label}（${action.type.display}）"
-                textSize = 14f; setTextColor(TEXT)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            row.addView(Button(activity).apply {
-                text = "编辑"; textSize = 11f; setTextColor(ACCENT); background = null
-                setOnClickListener { openActionSetup(activity, side, zone, idx, false) }
-            })
-            row.addView(Button(activity).apply {
-                text = "↑"; textSize = 11f; setTextColor(ACCENT); background = null
-                setOnClickListener {
-                    if (idx > 0) {
-                        java.util.Collections.swap(list, idx, idx - 1)
-                        SettingsStore.save(); openZoneManager(activity, side, zone)
+            fun small(text: String, color: Int, onClick: () -> Unit) {
+                buttons.addView(Button(activity).apply {
+                    this.text = text
+                    textSize = 12f
+                    setTextColor(color)
+                    minWidth = 0; minimumWidth = 0
+                    minHeight = 0; minimumHeight = 0
+                    setPadding(0, 0, 0, 0)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(activity, 10f).toFloat()
+                        setColor(Color.WHITE)
+                        setStroke(1, Color.rgb(226, 198, 192))
                     }
-                }
-            })
-            row.addView(Button(activity).apply {
-                text = "↓"; textSize = 11f; setTextColor(ACCENT); background = null
-                setOnClickListener {
-                    if (idx < list.size - 1) {
-                        java.util.Collections.swap(list, idx, idx + 1)
-                        SettingsStore.save(); openZoneManager(activity, side, zone)
+                    layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 32f)).apply {
+                        setMargins(0, 0, dp(activity, 8f), 0)
                     }
-                }
-            })
-            row.addView(Button(activity).apply {
-                text = "删"; textSize = 11f; setTextColor(Color.rgb(190, 60, 50)); background = null
-                setOnClickListener {
-                    list.removeAt(idx)
+                    setOnClickListener { onClick() }
+                })
+            }
+            small("编辑", ACCENT) { openActionSetup(activity, side, zone, idx, false) }
+            small("↑", ACCENT) {
+                if (idx > 0) {
+                    java.util.Collections.swap(list, idx, idx - 1)
                     SettingsStore.save(); openZoneManager(activity, side, zone)
                 }
-            })
-            card.addView(row)
+            }
+            small("↓", ACCENT) {
+                if (idx < list.size - 1) {
+                    java.util.Collections.swap(list, idx, idx + 1)
+                    SettingsStore.save(); openZoneManager(activity, side, zone)
+                }
+            }
+            small("删除", Color.rgb(190, 60, 50)) {
+                list.removeAt(idx)
+                SettingsStore.save(); openZoneManager(activity, side, zone)
+            }
+            item.addView(buttons)
+            card.addView(item)
         }
         if (list.isEmpty()) card.addView(hint(activity, "暂无图标，点下方＋号添加"))
         box.addView(card)
-        box.addView(softButton(activity, "＋ 添加图标") {
-            openActionSetup(activity, side, zone, list.size, true)
+        box.addView(softButton(activity, "＋ 添加图标（${list.size} / $limit）") {
+            if (list.size < limit) openActionSetup(activity, side, zone, list.size, true)
+            else Toast.makeText(activity, "该轮盘组已达上限 $limit 个图标", Toast.LENGTH_SHORT).show()
         })
         activity.showCustomPage(scroll)
     }

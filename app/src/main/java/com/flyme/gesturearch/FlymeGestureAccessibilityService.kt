@@ -7,7 +7,7 @@ import android.view.accessibility.AccessibilityEvent
  * 可选的无障碍回退服务：
  * - 手势面板是否出现/消失完全由 Logcat 判定，本服务不再扫描窗口或按钮节点；
  * - 仅在「悬浮窗权限未授予」或用户在设置里选择无障碍通道时，作为 TYPE_ACCESSIBILITY_OVERLAY 绘制载体；
- * - 附带读取前台包名（按应用切换按钮组）和识别 Flyme 原生按钮点击（兜底收起增强栏）。
+ * - 附带读取前台包名（仅诊断记录）和识别 Flyme 原生按钮点击（兜底收起增强栏）。
  */
 class FlymeGestureAccessibilityService : AccessibilityService() {
     companion object {

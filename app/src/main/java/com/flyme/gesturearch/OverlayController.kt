@@ -118,10 +118,6 @@ object OverlayController {
         val density = hostContext.resources.displayMetrics.density
         val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
         if (items.isEmpty()) return
-        val pkg = GestureCoordinator.foregroundPackage
-        if (pkg != null && settings.appOverrides[pkg]?.enabled == true) {
-            EventHub.log("悬浮窗", "INFO", "前台应用 $pkg：使用统一应用专属按钮组（${side.display}镜像布局）")
-        }
         dismissInternal()
         lastSide = side
         lastWm = wm
@@ -198,20 +194,9 @@ object OverlayController {
                 RenderItem(positions[i], a, null, false)
             }
         }
-        val defaultInner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
-        val defaultOuter = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
-        // 命中前台应用专属按钮组时，按其顺序依次填充区域3（内弧）与区域1（外弧）槽位
-        val overridden = fallbackActions.isNotEmpty() && fallbackActions != defaultInner + defaultOuter
-        val inner: List<QuickAction>
-        val outer: List<QuickAction>
-        if (overridden) {
-            val innerMax = settings.innerMaxCount.coerceIn(1, 6)
-            inner = fallbackActions.take(innerMax)
-            outer = fallbackActions.drop(innerMax)
-        } else {
-            inner = defaultInner
-            outer = defaultOuter
-        }
+        // 「按应用区分轮盘组」已关闭：plusMode 下恒定使用统一的内/外弧按钮组
+        val inner = settings.buttonsFor(side, ArcZone.INNER).filter { it.enabled }
+        val outer = settings.buttonsFor(side, ArcZone.OUTER).filter { it.enabled }
         val slots = ArcLayout.computeDualArcSlots(
             settings, side, screenW, screenH, density, inner.size, outer.size
         )
