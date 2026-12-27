@@ -1,10 +1,13 @@
 <resources>
+    <!-- 与 AppUi 保持一致的 GestureEVO 风格：淡粉背景 + 暗红强调色；对话框/系统控件沿用该配色 -->
     <style name="Theme.FlymeGestureArch" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">#FF3B82F6</item>
-        <item name="android:colorPrimaryDark">#FF1D4ED8</item>
-        <item name="android:colorAccent">#FF3B82F6</item>
-        <item name="android:windowBackground">#FFF5F7FA</item>
-        <item name="android:textColorPrimary">#FF0F172A</item>
-        <item name="android:textColorSecondary">#FF475569</item>
+        <item name="android:colorPrimary">#FF96463E</item>
+        <item name="android:colorPrimaryDark">#FFFAF0EC</item>
+        <item name="android:colorAccent">#FF96463E</item>
+        <item name="android:windowBackground">#FFFAF0EC</item>
+        <item name="android:statusBarColor">#FFFAF0EC</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:textColorPrimary">#FF3C2A28</item>
+        <item name="android:textColorSecondary">#FF826964</item>
     </style>
 </resources>

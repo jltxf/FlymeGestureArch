@@ -7,8 +7,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,6 +25,8 @@ import kotlin.math.roundToInt
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var tabsBar: LinearLayout
+    private lateinit var appRoot: LinearLayout
+    private lateinit var headerView: LinearLayout
     private lateinit var content: android.widget.FrameLayout
     private lateinit var statusText: TextView
     private lateinit var logText: TextView
@@ -61,31 +61,37 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
+        appRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(245, 247, 250))
-            setPadding(dp(this@MainActivity, 16f), dp(this@MainActivity, 16f),
-                dp(this@MainActivity, 16f), dp(this@MainActivity, 12f))
+            setBackgroundColor(AppUi.BG)
+            setPadding(dp(this@MainActivity, 20f), dp(this@MainActivity, 14f),
+                dp(this@MainActivity, 20f), dp(this@MainActivity, 12f))
         }
-        val header = LinearLayout(this).apply {
+        val root = appRoot
+        headerView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, dp(this@MainActivity, 10f))
+            setPadding(0, 0, 0, dp(this@MainActivity, 14f))
         }
-        header.addView(TextView(this).apply {
-            text = "Flyme 手势拱形增强"
-            textSize = 21f
-            setTextColor(Color.rgb(15, 23, 42))
-            setTypeface(null, android.graphics.Typeface.BOLD)
+        headerView.addView(AppUi.pageTitle(this, "手势轮盘增强", 26f).apply {
+            setPadding(0, 0, 0, dp(this@MainActivity, 6f))
         })
-        header.addView(label(this,
+        headerView.addView(label(this,
             "Shizuku 日志判定 + 悬浮窗权限绘制 · 严格对应 Tasker 脚本三条日志规则", 12f))
-        statusText = label(this, "状态检测中…", 12f, Color.rgb(37, 99, 235)).apply {
-            setPadding(0, dp(this@MainActivity, 8f), 0, dp(this@MainActivity, 10f))
+        statusText = label(this, "状态检测中…", 12f, AppUi.ACCENT).apply {
+            background = AppUi.rounded(this@MainActivity, AppUi.CARD, AppUi.ITEM_RADIUS)
+            setPadding(dp(this@MainActivity, 14f), dp(this@MainActivity, 10f),
+                dp(this@MainActivity, 14f), dp(this@MainActivity, 10f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(this@MainActivity, 12f), 0, dp(this@MainActivity, 4f)) }
         }
-        header.addView(statusText)
-        root.addView(header)
+        headerView.addView(statusText)
+        root.addView(headerView)
 
-        tabsBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(this@MainActivity, 10f), 0, 0)
+        }
         root.addView(tabsBar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
@@ -160,7 +166,10 @@ class MainActivity : Activity() {
 
     fun showCustomPage(view: android.view.View) {
         subPageOpen = true
+        // 自定义页自带 GestureEVO 风格返回箭头与大标题，隐藏主页头部并去掉外层留白避免双重 padding
         tabsBar.visibility = android.view.View.GONE
+        headerView.visibility = android.view.View.GONE
+        appRoot.setPadding(0, 0, 0, 0)
         content.removeAllViews()
         content.addView(view, android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -170,6 +179,8 @@ class MainActivity : Activity() {
     fun closeCustomPage() {
         subPageOpen = false
         tabsBar.visibility = android.view.View.VISIBLE
+        headerView.visibility = android.view.View.VISIBLE
+        appRoot.setPadding(dp(this, 20f), dp(this, 14f), dp(this, 20f), dp(this, 12f))
         switchTab(1)
     }
 
@@ -189,16 +200,19 @@ class MainActivity : Activity() {
         val tabs = arrayOf("权限与状态", "轮盘组", "日志规则", "实时日志")
         tabs.forEachIndexed { idx, name ->
             val btn = Button(this).apply {
-                text = name
-                textSize = 13f
+                text = if (idx == currentTab) "✓  $name" else name
+                textSize = 12f
+                isAllCaps = false
                 val selected = idx == currentTab
-                setTextColor(if (selected) Color.WHITE else Color.rgb(51, 65, 85))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(this@MainActivity, 8f).toFloat()
-                    setColor(if (selected) Color.rgb(37, 99, 235) else Color.rgb(226, 232, 240))
-                }
-                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 40f), 1f).apply {
-                    setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f), dp(this@MainActivity, 10f))
+                setTextColor(if (selected) AppUi.WHITE else AppUi.ACCENT)
+                background = AppUi.rounded(this@MainActivity,
+                    if (selected) AppUi.ACCENT else AppUi.FIELD, AppUi.PILL_RADIUS,
+                    if (selected) 0f else 1f, AppUi.STROKE)
+                minWidth = 0; minimumWidth = 0
+                minHeight = 0; minimumHeight = 0
+                setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 44f), 1f).apply {
+                    setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f), dp(this@MainActivity, 14f))
                 }
                 setOnClickListener { switchTab(idx) }
             }
@@ -437,10 +451,9 @@ class MainActivity : Activity() {
             s, OverlayController.screenSize(this).first, resources.displayMetrics.density
         )
         val outerCap = caps.sum()
-        val zoneCard = card(this,
-            "轮盘组管理（区域3 内弧最多 ${s.innerMaxCount} 个 · 区域1 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}）"
-        )
-        zoneCard.addView(label(this, "左右侧系统手势统一使用同一套图标，不区分前台应用，只按当前侧别镜像轮盘位置；初始均为空白，各显示一个＋号。", 12f))
+        val zoneCard = card(this, "轮盘组管理")
+        zoneCard.addView(label(this,
+            "内弧最多 ${s.innerMaxCount} 个 · 外弧最多 $outerCap 个 / ${caps.size} 环：${caps.joinToString("+")}；左右侧统一同一套图标，不区分前台应用。", 12f))
         zoneCard.addView(label(this, "轮盘预览只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
         zoneCard.addView(row(this,
             primaryButton(this, "轮盘组管理（轮盘 - 默认）") { WheelManagerPages.openHome(this) }
@@ -455,26 +468,27 @@ class MainActivity : Activity() {
             // 竖向条目 + 固定宽度按钮，避免 Button 默认最小宽度把文字列挤成 0 宽
             val entry = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(this@MainActivity, 10f), dp(this@MainActivity, 8f), dp(this@MainActivity, 10f), dp(this@MainActivity, 6f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(this@MainActivity, 10f).toFloat()
-                    setColor(Color.rgb(241, 245, 249))
-                }
+                setPadding(dp(this@MainActivity, 16f), dp(this@MainActivity, 12f),
+                    dp(this@MainActivity, 16f), dp(this@MainActivity, 10f))
+                background = AppUi.rounded(this@MainActivity, AppUi.ITEM, AppUi.ITEM_RADIUS)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(this@MainActivity, 8f)) }
+                ).apply { setMargins(0, 0, 0, dp(this@MainActivity, 10f)) }
             }
-            entry.addView(label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 13f))
+            entry.addView(label(this, "轮盘组 · ${zone.display}（${list.size} 个）", 14f, AppUi.TEXT))
             val ops = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             fun op(text: String, onClick: () -> Unit) {
                 ops.addView(Button(this@MainActivity).apply {
                     this.text = text
                     textSize = 12f
+                    isAllCaps = false
+                    setTextColor(AppUi.ACCENT)
+                    background = AppUi.rounded(this@MainActivity, AppUi.FILL, AppUi.PILL_RADIUS)
                     minWidth = 0; minimumWidth = 0
                     minHeight = 0; minimumHeight = 0
                     setPadding(0, 0, 0, 0)
-                    layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 96f), dp(this@MainActivity, 34f)).apply {
-                        setMargins(0, dp(this@MainActivity, 4f), dp(this@MainActivity, 8f), 0)
+                    layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 96f), dp(this@MainActivity, 36f)).apply {
+                        setMargins(0, dp(this@MainActivity, 8f), dp(this@MainActivity, 8f), 0)
                     }
                     setOnClickListener { onClick() }
                 })
@@ -620,12 +634,12 @@ class MainActivity : Activity() {
             "MATCH=命中触发规则；RAW=系统原始手势日志。若呼出手势时无 MATCH，点「抓取手势日志」核对真实标签；「录制小窗日志」用于抓取 Flyme 原生小窗打开应用时的真实启动参数。", 12f))
         logText = TextView(this).apply {
             textSize = 11f
-            setTextColor(Color.rgb(30, 41, 59))
+            setTextColor(AppUi.TEXT)
             typeface = android.graphics.Typeface.MONOSPACE
             movementMethod = ScrollingMovementMethod()
-            setBackgroundColor(Color.rgb(248, 250, 252))
-            setPadding(dp(this@MainActivity, 8f), dp(this@MainActivity, 8f),
-                dp(this@MainActivity, 8f), dp(this@MainActivity, 8f))
+            background = AppUi.rounded(this@MainActivity, AppUi.CARD, AppUi.ITEM_RADIUS)
+            setPadding(dp(this@MainActivity, 12f), dp(this@MainActivity, 12f),
+                dp(this@MainActivity, 12f), dp(this@MainActivity, 12f))
         }
         box.addView(logText, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f

@@ -328,7 +328,7 @@ object OverlayController {
             layoutParams = LinearLayout.LayoutParams(diameter, diameter)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.argb(settings.backgroundAlpha, 18, 24, 38))
+                setColor(Color.argb(settings.backgroundAlpha, 60, 42, 40))
                 setStroke((1.5f * density).roundToInt(), Color.argb(140, 255, 255, 255))
             }
         }
@@ -416,7 +416,7 @@ object OverlayController {
                     (16f * density).roundToInt(), (12f * density).roundToInt())
                 background = GradientDrawable().apply {
                     cornerRadius = 12f * density
-                    setColor(Color.argb(235, 30, 41, 59))
+                    setColor(Color.argb(235, 96, 70, 62))
                     setStroke((1f * density).roundToInt(), Color.argb(160, 96, 165, 250))
                 }
                 setOnClickListener {

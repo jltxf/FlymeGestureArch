@@ -2,7 +2,6 @@ package com.flyme.gesturearch
 
 import android.app.AlertDialog
 import android.content.pm.ApplicationInfo
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup
@@ -22,11 +21,11 @@ import kotlin.math.roundToInt
  * 图四「选择动作」：搜索动作或分类 + 分类动作目录
  */
 object ActionSetupPages {
-    private val BG = Color.rgb(250, 240, 238)
-    private val CARD = Color.rgb(246, 228, 224)
-    private val ACCENT = Color.rgb(150, 70, 62)
-    private val TEXT = Color.rgb(60, 42, 40)
-    private val SUB = Color.rgb(130, 105, 100)
+    private val BG = AppUi.BG
+    private val CARD = AppUi.CARD
+    private val ACCENT = AppUi.ACCENT
+    private val TEXT = AppUi.TEXT
+    private val SUB = AppUi.SUB
 
     private val EMOJIS = listOf(
         "💬", "🐧", "💳", "📷", "🔍", "⬅", "🏠", "▦", "⚙", "📋", "📌",
@@ -41,24 +40,21 @@ object ActionSetupPages {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(BG)
-            setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 24f))
+            setPadding(dp(activity, 20f), dp(activity, 8f), dp(activity, 20f), dp(activity, 28f))
         }
         box.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(activity, 14f))
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(activity, 22f))
             addView(Button(activity).apply {
-                text = "←"; textSize = 18f; setTextColor(ACCENT)
+                text = "←"; textSize = 22f; setTextColor(ACCENT)
                 background = null
-                setPadding(dp(activity, 4f), 0, dp(activity, 12f), 0)
+                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                setPadding(0, 0, dp(activity, 16f), 0)
                 setOnClickListener { activity.closeCustomPage() }
             })
-            addView(TextView(activity).apply {
-                text = title
-                textSize = 22f
-                setTextColor(TEXT)
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            })
         })
+        box.addView(AppUi.pageTitle(activity, title))
         val scroll = ScrollView(activity).apply { setBackgroundColor(BG); addView(box) }
         return scroll to box
     }
@@ -66,17 +62,15 @@ object ActionSetupPages {
     private fun tile(activity: MainActivity, title: String): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 16f), dp(activity, 14f), dp(activity, 16f), dp(activity, 16f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 16f).toFloat()
-                setColor(CARD)
-            }
+            setPadding(dp(activity, 20f), dp(activity, 18f), dp(activity, 20f), dp(activity, 18f))
+            background = AppUi.rounded(activity, CARD, AppUi.CARD_RADIUS)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(activity, 12f)) }
+            ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
             addView(TextView(activity).apply {
-                text = title; textSize = 15f; setTextColor(TEXT)
-                setPadding(0, 0, 0, dp(activity, 8f))
+                text = title; textSize = 18f; setTextColor(TEXT)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(0, 0, 0, dp(activity, 10f))
             })
         }
 
@@ -84,11 +78,13 @@ object ActionSetupPages {
         Button(activity).apply {
             this.text = text
             textSize = 14f
+            isAllCaps = false
             setTextColor(ACCENT)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 22f).toFloat()
-                setColor(Color.rgb(252, 222, 218))
-            }
+            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46f)
+            ).apply { setMargins(0, dp(activity, 6f), 0, dp(activity, 6f)) }
             setOnClickListener { onClick() }
         }
 
@@ -119,12 +115,8 @@ object ActionSetupPages {
             // 导致文字逐字换行撑高整行、末尾按钮被挤出屏幕（旧版「界面是空的」根因）
             val item = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(activity, 12f), dp(activity, 10f), dp(activity, 12f), dp(activity, 8f))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(activity, 12f).toFloat()
-                    setColor(Color.rgb(252, 244, 241))
-                    setStroke(1, Color.rgb(230, 202, 196))
-                }
+                setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 10f))
+                background = AppUi.rounded(activity, AppUi.ITEM, AppUi.ITEM_RADIUS)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
@@ -164,12 +156,8 @@ object ActionSetupPages {
                     minWidth = 0; minimumWidth = 0
                     minHeight = 0; minimumHeight = 0
                     setPadding(0, 0, 0, 0)
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(activity, 10f).toFloat()
-                        setColor(Color.WHITE)
-                        setStroke(1, Color.rgb(226, 198, 192))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 32f)).apply {
+                    background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+                    layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 34f)).apply {
                         setMargins(0, 0, dp(activity, 8f), 0)
                     }
                     setOnClickListener { onClick() }
@@ -188,7 +176,7 @@ object ActionSetupPages {
                     SettingsStore.save(); openZoneManager(activity, side, zone)
                 }
             }
-            small("删除", Color.rgb(190, 60, 50)) {
+            small("删除", AppUi.DANGER) {
                 list.removeAt(idx)
                 SettingsStore.save(); openZoneManager(activity, side, zone)
             }
@@ -230,8 +218,8 @@ object ActionSetupPages {
         val iconPreview = android.widget.FrameLayout(activity).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.rgb(252, 246, 243))
-                setStroke(1, Color.rgb(220, 190, 184))
+                setColor(AppUi.FIELD)
+                setStroke(dp(activity, 1f), AppUi.BORDER)
             }
             layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
                 gravity = android.view.Gravity.CENTER_HORIZONTAL
@@ -261,6 +249,9 @@ object ActionSetupPages {
             hint = paramHint(draft.type)
             setText(draft.value)
             textSize = 14f; setTextColor(TEXT)
+            setHintTextColor(SUB)
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
+            setPadding(dp(activity, 14f), dp(activity, 12f), dp(activity, 14f), dp(activity, 12f))
         }
         val eventButton = softButton(activity,
             if (draft.type == ActionType.NONE) "选择要触发的事件" else "已选：${draft.type.display}（点击更换）"
@@ -290,6 +281,9 @@ object ActionSetupPages {
         val advCard = tile(activity, "高级配置")
         val nameInput = EditText(activity).apply {
             hint = "按钮名称（可选）"; setText(draft.label); textSize = 14f; setTextColor(TEXT)
+            setHintTextColor(SUB)
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
+            setPadding(dp(activity, 14f), dp(activity, 12f), dp(activity, 14f), dp(activity, 12f))
         }
         advCard.addView(nameInput)
         advCard.addView(hint(activity, "长按触发事件"))
@@ -306,6 +300,9 @@ object ActionSetupPages {
         advCard.addView(longButton)
         val longInput = EditText(activity).apply {
             hint = "长按参数（可选）"; setText(draft.longPressValue); textSize = 14f; setTextColor(TEXT)
+            setHintTextColor(SUB)
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
+            setPadding(dp(activity, 14f), dp(activity, 12f), dp(activity, 14f), dp(activity, 12f))
         }
         if (needsParam(draft.longPressType)) advCard.addView(longInput)
         val smallSwitch = Switch(activity).apply {
@@ -316,9 +313,8 @@ object ActionSetupPages {
         advCard.addView(smallSwitch)
         box.addView(advCard)
 
-        box.addView(LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(softButton(activity, "保存") {
+        run {
+            box.addView(softButton(activity, "✓ 保存") {
                 draft.label = nameInput.text.toString().trim().ifBlank {
                     draft.value.ifBlank { draft.type.display }
                 }
@@ -337,15 +333,21 @@ object ActionSetupPages {
                 }
             })
             if (!create && index < list.size) {
-                addView(Button(activity).apply {
-                    text = "删除"; textSize = 14f; setTextColor(Color.rgb(190, 60, 50)); background = null
+                box.addView(Button(activity).apply {
+                    text = "删除"; textSize = 14f; setTextColor(AppUi.DANGER)
+                    isAllCaps = false
+                    background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46f)
+                    ).apply { setMargins(0, dp(activity, 6f), 0, dp(activity, 6f)) }
                     setOnClickListener {
                         list.removeAt(index)
                         SettingsStore.save(); openZoneManager(activity, side, zone)
                     }
                 })
             }
-        })
+        }
         activity.showCustomPage(scroll)
     }
 
@@ -358,13 +360,10 @@ object ActionSetupPages {
         val (scroll, box) = page(activity, "选择动作")
         (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { onPicked() }
         val search = EditText(activity).apply {
-            hint = "搜索动作或分类"; textSize = 15f; setTextColor(TEXT)
-            setPadding(dp(activity, 12f), dp(activity, 10f), dp(activity, 12f), dp(activity, 10f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 10f).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(activity, 1f), Color.rgb(200, 175, 170))
-            }
+            hint = "🔍  搜索动作或分类"; textSize = 15f; setTextColor(TEXT)
+            setHintTextColor(SUB)
+            setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(activity, 12f)) }
@@ -397,13 +396,10 @@ object ActionSetupPages {
                         gravity = android.view.Gravity.CENTER_VERTICAL
                         minimumHeight = dp(activity, 58f)
                         setPadding(dp(activity, 14f), dp(activity, 10f), dp(activity, 14f), dp(activity, 10f))
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(activity, 12f).toFloat()
-                            setColor(CARD)
-                        }
+                        background = AppUi.rounded(activity, CARD, AppUi.ITEM_RADIUS)
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { setMargins(0, 0, 0, dp(activity, 8f)) }
+                        ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
                         setOnClickListener {
                             draft.type = type
                             draft.value = defaultParam(type)
@@ -549,11 +545,7 @@ object ActionSetupPages {
             setTextColor(TEXT)
             setHintTextColor(SUB)
             setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 10f).toFloat()
-                setColor(Color.WHITE)
-                setStroke(dp(activity, 1f), Color.rgb(150, 130, 126))
-            }
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(activity, 12f)) }
@@ -577,16 +569,12 @@ object ActionSetupPages {
         fun paintChips() {
             userChip.text = if (systemOnly) "用户应用" else "✓  用户应用"
             sysChip.text = if (systemOnly) "✓  系统应用" else "系统应用"
-            userChip.background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 22f).toFloat()
-                setColor(if (systemOnly) Color.rgb(238, 228, 224) else Color.rgb(252, 222, 218))
-                if (systemOnly) setStroke(1, Color.rgb(150, 130, 126))
-            }
-            sysChip.background = GradientDrawable().apply {
-                cornerRadius = dp(activity, 22f).toFloat()
-                setColor(if (systemOnly) Color.rgb(252, 222, 218) else Color.rgb(238, 228, 224))
-                if (!systemOnly) setStroke(1, Color.rgb(150, 130, 126))
-            }
+            userChip.background = AppUi.rounded(activity,
+                if (systemOnly) AppUi.ITEM else AppUi.FILL, AppUi.PILL_RADIUS,
+                if (systemOnly) 1f else 0f, AppUi.STROKE)
+            sysChip.background = AppUi.rounded(activity,
+                if (systemOnly) AppUi.FILL else AppUi.ITEM, AppUi.PILL_RADIUS,
+                if (systemOnly) 0f else 1f, AppUi.STROKE)
             userChip.setTextColor(ACCENT); sysChip.setTextColor(TEXT)
         }
         paintChips()
@@ -620,10 +608,7 @@ object ActionSetupPages {
                 val row = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(activity, 16f).toFloat()
-                        setColor(CARD)
-                    }
+                    background = AppUi.rounded(activity, CARD, AppUi.ITEM_RADIUS)
                     minimumHeight = dp(activity, 76f)
                     setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
                     layoutParams = LinearLayout.LayoutParams(

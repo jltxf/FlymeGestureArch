@@ -56,9 +56,11 @@ object Onboarding {
 
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 2f), dp(activity, 2f), dp(activity, 2f), dp(activity, 16f))
+            setBackgroundColor(AppUi.BG)
+            setPadding(dp(activity, 20f), dp(activity, 12f), dp(activity, 20f), dp(activity, 24f))
         }
-        box.addView(card(activity, "首次使用引导").apply {
+        box.addView(AppUi.pageTitle(activity, "首次使用引导"))
+        box.addView(card(activity, "权限与自动校准").apply {
             addView(label(activity,
                 "按顺序完成权限设置，随后唤出一次 Flyme 原生手势，本 App 会自动读取六个原生按钮的位置，微调拱形圆心与外弧基准半径。", 12f))
             addView(label(activity,
@@ -138,13 +140,13 @@ object Onboarding {
             onFinish?.invoke()
         }
         finish.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(dp(activity, 4f), dp(activity, 4f), dp(activity, 4f), 0) }
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 48f)
+        ).apply { setMargins(0, dp(activity, 10f), 0, 0) }
         finishButton = finish
         box.addView(finish)
 
         refresh()
-        return ScrollView(activity).apply { addView(box) }
+        return ScrollView(activity).apply { setBackgroundColor(AppUi.BG); addView(box) }
     }
 
     private fun stepCard(
@@ -154,31 +156,33 @@ object Onboarding {
         val mark = TextView(activity).apply {
             text = "○"
             textSize = 16f
-            setTextColor(Color.rgb(37, 99, 235))
+            setTextColor(AppUi.ACCENT)
             setPadding(0, 0, dp(activity, 8f), 0)
         }
         card.addView(row(activity, mark, TextView(activity).apply {
             text = "$index. $title"
-            textSize = 15f
-            setTextColor(Color.rgb(15, 23, 42))
+            textSize = 17f
+            setTextColor(AppUi.TEXT)
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }))
-        val status = label(activity, "检测中…", 12f, Color.rgb(37, 99, 235)).apply {
+        val status = label(activity, "检测中…", 12f, AppUi.ACCENT).apply {
             setPadding(0, dp(activity, 6f), 0, dp(activity, 6f))
         }
         card.addView(status)
-        card.addView(label(activity, desc, 11f))
-        val btn = Button(activity).apply {
+        card.addView(label(activity, desc, 12f))
+        fun pill(): Button = Button(activity).apply {
             textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                .apply { setMargins(dp(activity, 4f), dp(activity, 6f), dp(activity, 4f), 0) }
+            isAllCaps = false
+            setTextColor(AppUi.ACCENT)
+            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+            minWidth = 0; minimumWidth = 0
+            minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(0, dp(activity, 40f), 1f)
+                .apply { setMargins(dp(activity, 4f), dp(activity, 8f), dp(activity, 4f), 0) }
         }
-        val extra = Button(activity).apply {
-            textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                .apply { setMargins(dp(activity, 4f), dp(activity, 6f), dp(activity, 4f), 0) }
-        }
+        val btn = pill()
+        val extra = pill()
         val row = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(btn)
@@ -253,9 +257,9 @@ object Onboarding {
     private fun updateStep(step: StepUi?, done: Boolean, status: String) {
         if (step == null) return
         step.status.text = status
-        step.status.setTextColor(if (done) Color.rgb(22, 163, 74) else Color.rgb(37, 99, 235))
+        step.status.setTextColor(if (done) AppUi.TEAL else AppUi.ACCENT)
         step.mark.text = if (done) "✓" else "○"
-        step.mark.setTextColor(if (done) Color.rgb(22, 163, 74) else Color.rgb(37, 99, 235))
+        step.mark.setTextColor(if (done) AppUi.TEAL else AppUi.ACCENT)
         step.action.isEnabled = !done || step.extra != null
     }
 

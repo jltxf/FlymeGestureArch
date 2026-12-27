@@ -1,9 +1,7 @@
 package com.flyme.gesturearch
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -50,16 +48,11 @@ object CalibrationBanner {
             wm = manager
             val tv = view ?: TextView(ctx).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setTextColor(Color.WHITE)
+                setTextColor(AppUi.ACCENT)
                 textSize = 13f
                 val pad = (10f * ctx.resources.displayMetrics.density).roundToInt()
                 setPadding(pad * 2, pad, pad * 2, pad)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 12f * ctx.resources.displayMetrics.density
-                    setColor(Color.rgb(30, 41, 59))
-                    setStroke(1, Color.rgb(96, 165, 250))
-                }
+                background = AppUi.rounded(ctx, AppUi.CARD, AppUi.PILL_RADIUS)
                 val lp = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -77,12 +70,9 @@ object CalibrationBanner {
                 view = this
             }
             tv.text = status
-            tv.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 12f * ctx.resources.displayMetrics.density
-                setColor(if (success) Color.rgb(21, 128, 61) else Color.rgb(30, 41, 59))
-                setStroke(1, if (success) Color.rgb(74, 222, 128) else Color.rgb(96, 165, 250))
-            }
+            tv.setTextColor(if (success) AppUi.WHITE else AppUi.ACCENT)
+            tv.background = AppUi.rounded(ctx,
+                if (success) AppUi.TEAL else AppUi.CARD, AppUi.PILL_RADIUS)
             isVisible = true
             if (autoHideMs > 0L) {
                 hideRunnable = Runnable { hide() }.also { mainHandler.postDelayed(it, autoHideMs) }

@@ -1,8 +1,7 @@
 package com.flyme.gesturearch
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
@@ -17,29 +16,18 @@ import kotlin.math.roundToInt
 
 internal fun dp(ctx: Context, value: Float): Int = (value * ctx.resources.displayMetrics.density).roundToInt()
 
+/** GestureEVO 风格大圆角卡片：淡粉底、无描边、20sp 粗体卡片标题 */
 internal fun card(ctx: Context, title: String? = null): LinearLayout = LinearLayout(ctx).apply {
     orientation = LinearLayout.VERTICAL
-    background = GradientDrawable().apply {
-        cornerRadius = dp(ctx, 14f).toFloat()
-        setColor(Color.WHITE)
-        setStroke(dp(ctx, 1f), Color.rgb(226, 232, 240))
-    }
-    setPadding(dp(ctx, 16f), dp(ctx, 14f), dp(ctx, 16f), dp(ctx, 14f))
+    background = AppUi.rounded(ctx, AppUi.CARD, AppUi.CARD_RADIUS)
+    setPadding(dp(ctx, 20f), dp(ctx, 18f), dp(ctx, 20f), dp(ctx, 18f))
     layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { setMargins(0, 0, 0, dp(ctx, 12f)) }
-    if (title != null) {
-        addView(TextView(ctx).apply {
-            text = title
-            textSize = 15f
-            setTextColor(Color.rgb(15, 23, 42))
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(0, 0, 0, dp(ctx, 10f))
-        })
-    }
+    ).apply { setMargins(0, 0, 0, dp(ctx, 14f)) }
+    if (title != null) addView(AppUi.cardTitle(ctx, title))
 }
 
-internal fun label(ctx: Context, text: String, size: Float = 13f, color: Int = Color.rgb(71, 85, 105)) =
+internal fun label(ctx: Context, text: String, size: Float = 13f, color: Int = AppUi.SUB) =
     TextView(ctx).apply {
         this.text = text
         textSize = size
@@ -49,41 +37,55 @@ internal fun label(ctx: Context, text: String, size: Float = 13f, color: Int = C
 
 internal fun sectionTitle(ctx: Context, text: String) = TextView(ctx).apply {
     this.text = text
-    textSize = 14f
-    setTextColor(Color.rgb(37, 99, 235))
+    textSize = 16f
+    setTextColor(AppUi.ACCENT)
     setTypeface(null, android.graphics.Typeface.BOLD)
     setPadding(0, dp(ctx, 12f), 0, dp(ctx, 6f))
 }
 
+/** 胶囊按钮（对齐 GestureEVO 的「用户应用 / 系统应用」筛选片与操作按钮） */
 internal fun primaryButton(ctx: Context, text: String, onClick: () -> Unit) = Button(ctx).apply {
     this.text = text
-    textSize = 13f
+    textSize = 12f
+    isAllCaps = false
+    isSingleLine = false
+    maxLines = 2
+    ellipsize = android.text.TextUtils.TruncateAt.END
+    gravity = Gravity.CENTER
+    setTextColor(AppUi.ACCENT)
+    background = AppUi.rounded(ctx, AppUi.FILL, AppUi.PILL_RADIUS)
+    minWidth = 0; minimumWidth = 0
+    minHeight = dp(ctx, 44f); minimumHeight = dp(ctx, 44f)
+    setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
     setOnClickListener { onClick() }
     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-        setMargins(dp(ctx, 4f), 0, dp(ctx, 4f), 0)
+        setMargins(dp(ctx, 4f), dp(ctx, 5f), dp(ctx, 4f), dp(ctx, 5f))
     }
 }
 
+/** 圆角描边输入框（对齐 GestureEVO「选择应用」的搜索框） */
 internal fun editText(ctx: Context, value: String, hint: String = "", singleLine: Boolean = true) =
     EditText(ctx).apply {
         setText(value)
         this.hint = hint
-        textSize = 13f
+        setHintTextColor(AppUi.SUB)
+        textSize = 14f
         if (singleLine) inputType = InputType.TYPE_CLASS_TEXT
-        setTextColor(Color.rgb(15, 23, 42))
-        setBackgroundColor(Color.rgb(241, 245, 249))
-        setPadding(dp(ctx, 10f), dp(ctx, 8f), dp(ctx, 10f), dp(ctx, 8f))
+        setTextColor(AppUi.TEXT)
+        background = AppUi.rounded(ctx, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
+        setPadding(dp(ctx, 14f), dp(ctx, 12f), dp(ctx, 14f), dp(ctx, 12f))
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(0, dp(ctx, 4f), 0, dp(ctx, 4f)) }
+        ).apply { setMargins(0, dp(ctx, 4f), 0, dp(ctx, 10f)) }
     }
 
 internal fun checkBox(ctx: Context, text: String, checked: Boolean, onChange: (Boolean) -> Unit) =
     CheckBox(ctx).apply {
         this.text = text
         isChecked = checked
-        textSize = 13f
-        setTextColor(Color.rgb(30, 41, 59))
+        textSize = 14f
+        setTextColor(AppUi.TEXT)
+        buttonTintList = ColorStateList.valueOf(AppUi.ACCENT)
         setOnCheckedChangeListener { _, v -> onChange(v) }
     }
 
@@ -99,13 +101,15 @@ internal fun seekRow(
     val valueText = TextView(ctx).apply {
         text = "$value$unit"
         textSize = 13f
-        setTextColor(Color.rgb(37, 99, 235))
+        setTextColor(AppUi.ACCENT)
+        setTypeface(null, android.graphics.Typeface.BOLD)
         gravity = Gravity.END
         minWidth = dp(ctx, 56f)
     }
     val seek = SeekBar(ctx).apply {
         this.max = max - min
         progress = value - min
+        AppUi.tintSeek(this)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                 val actual = p + min
@@ -119,6 +123,7 @@ internal fun seekRow(
     return LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(ctx, 4f), 0, dp(ctx, 4f))
         addView(label(ctx, title, 13f), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.6f))
         addView(valueText)
@@ -131,9 +136,15 @@ internal fun row(ctx: Context, vararg views: android.view.View): LinearLayout = 
     views.forEach { addView(it) }
 }
 
+/** 圆角描边下拉框，代替系统下划线样式 */
 internal fun spinner(ctx: Context, items: Array<String>, selected: Int): Spinner =
     Spinner(ctx, android.R.attr.spinnerStyle).apply {
         val adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, items)
         this.adapter = adapter
+        background = AppUi.rounded(ctx, AppUi.FIELD, 12f, 1f, AppUi.BORDER)
+        setPadding(dp(ctx, 12f), dp(ctx, 8f), dp(ctx, 12f), dp(ctx, 8f))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(ctx, 4f), 0, dp(ctx, 10f)) }
         setSelection(selected.coerceIn(0, items.size - 1))
     }
