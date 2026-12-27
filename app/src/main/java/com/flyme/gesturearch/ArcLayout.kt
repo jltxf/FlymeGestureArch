@@ -31,7 +31,7 @@ object ArcLayout {
         val maxResidualPx: Float
     )
 
-    /** 单个辅助手势槽位：zone 区分一级轮盘（第 1 环）与二级轮盘（外侧环） */
+    /** 单个辅助手势槽位：INNER=第 3 列（内侧环），OUTER=第 1 列（外侧环及向外扩展的环） */
     data class Slot(
         val center: PointF,
         val zone: ArcZone,
@@ -39,8 +39,11 @@ object ArcLayout {
         val actionIndex: Int
     )
 
-    /** 第一环至少 6 个图标（用户要求），往外容量只增不减 */
-    private const val MIN_FIRST_RING_SLOTS = 6
+    /** 第 3 列（内侧环）固定只放 3 个图标 */
+    private const val INNER_COLUMN_SLOTS = 3
+
+    /** 第 1 列（外侧第一环）至少 7 个图标，铺满后往外的下一环容量更多 */
+    private const val MIN_FIRST_OUTER_SLOTS = 7
 
     /** 原生系统图标弧半径（Tasker 标定 + 用户径向微调） */
     private fun nativeRadius(settings: AppSettings, radius: Float, density: Float): Float =
@@ -88,8 +91,11 @@ object ArcLayout {
         val geo: ArcGeometry,
         val start: Float,
         val sweep: Float,
-        val radii: List<Float>,
-        val caps: List<Int>
+        /** 第 3 列半径（系统图标弧内侧一个图标格） */
+        val innerRadius: Float,
+        /** 第 1 列及其向外扩展各环的半径 */
+        val outerRadii: List<Float>,
+        val outerCaps: List<Int>
     )
 
     /** GestureEVO BaseActionView.Ring 公式：半径越大，同一张角内能容纳的图标越多 */
@@ -100,49 +106,57 @@ object ArcLayout {
     }
 
     /**
-     * 同心圆环布局：与系统六键弧共用 Tasker 标定圆心，角度窗口取「系统图标弧角度范围」与
-     * 「所有环屏幕安全区」的交集，因此各环起点、张角完全一致，视觉上是一组整齐的同心弧，
-     * 不会再出现内弧用另一个裁剪窗口、奇偶环蛇形反序造成的错位与杂乱。
-     * 外环越靠近屏幕边缘会把交集压窄，此时自动减少环数，保证第一环至少 6 个槽位。
+     * 三列同心圆布局（对应参考图 1/2/3 列）：
+     * - 第 2 列 = Flyme 系统手势绘制的原生六键，半径 nativeRadius（Tasker 标定）；
+     * - 第 3 列 = 系统弧内侧一个图标格，固定 3 个辅助图标（INNER）；
+     * - 第 1 列 = 系统弧外侧一个图标格，至少 7 个，铺满屏幕后按同一圆心继续向外扩环，
+     *   每扩一环半径增加一个图标格，GestureEVO Ring 公式保证容量比前一环更多。
+     * 三列共用同一个 Tasker 圆心，角度窗口取「系统图标弧角度范围」与「三列全部半径的屏幕安全区」的交集，
+     * 因此起点、张角完全一致，是一组整齐的同心弧。外环越靠边会把交集压窄，
+     * 此时自动减少外环数，保证第 1 列首环至少 7 个槽位。
      */
     private fun buildRingPlan(
         settings: AppSettings, screenW: Int, screenH: Int, density: Float
     ): RingPlan {
         val geo = defaultGeometry(settings, screenW, screenH)
         val cell = slotCell(settings, density)
-        val base = nativeRadius(settings, geo.radius, density) + arcGap(settings, density)
+        val native = nativeRadius(settings, geo.radius, density)
+        val gap = arcGap(settings, density)
+        val innerRadius = max(80f * density, native - gap)
+        val base = native + gap
         val half = ICON_DIAMETER_DP * density / 2f
         val margin = 6f * density
         val maxRings = settings.outerMaxRings.coerceIn(1, 6)
         for (n in maxRings downTo 1) {
-            val radii = (0 until n).map { base + it * cell }
+            val outerRadii = (0 until n).map { base + it * cell }
             var lo = geo.startAngle
             var hi = geo.endAngle
-            for (r in radii) {
+            for (r in listOf(innerRadius) + outerRadii) {
                 val (l, h) = screenAngleRange(geo, r, screenW, screenH, half, margin)
                 lo = max(lo, l)
                 hi = min(hi, h)
             }
             val sweep = hi - lo
             if (sweep < 20f) continue
-            val firstCap = ringCapacity(sweep, radii[0], cell)
-            // 单环且屏幕极窄时宁可少放几个，也不让 6 个图标互相重叠
-            if (firstCap < MIN_FIRST_RING_SLOTS && n > 1) continue
-            var prev = if (n == 1) 0 else MIN_FIRST_RING_SLOTS
-            val caps = radii.map { r ->
+            val firstCap = ringCapacity(sweep, outerRadii[0], cell)
+            // 单环且屏幕极窄时宁可少放几个，也不让图标互相重叠
+            if (firstCap < MIN_FIRST_OUTER_SLOTS && n > 1) continue
+            var prev = if (n == 1) 0 else MIN_FIRST_OUTER_SLOTS
+            val caps = outerRadii.map { r ->
                 prev = max(prev, ringCapacity(sweep, r, cell))
                 prev
             }
-            return RingPlan(geo, lo, sweep, radii, caps)
+            return RingPlan(geo, lo, sweep, innerRadius, outerRadii, caps)
         }
         // 理论上不会走到这里（n=1 时安全区窗口至少能放若干图标），保留最小可用布局
-        val radii = listOf(base)
+        val outerRadii = listOf(base)
         val (lo, hi) = screenAngleRange(geo, base, screenW, screenH, half, margin)
         val sweep = (hi - lo).coerceAtLeast(20f)
-        return RingPlan(geo, lo, sweep, radii, listOf(ringCapacity(sweep, base, cell).coerceAtLeast(1)))
+        return RingPlan(geo, lo, sweep, innerRadius, outerRadii,
+            listOf(ringCapacity(sweep, base, cell).coerceAtLeast(1)))
     }
 
-    /** 全部同心环槽位：第 1 环为一级轮盘(INNER)，其余环为二级轮盘(OUTER)，按环序无反序铺开 */
+    /** 全部三列槽位：第 3 列(INNER) 3 个在前，第 1 列及其外扩环(OUTER)按环序无反序铺开 */
     fun ringSlots(
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
     ): List<Slot> {
@@ -150,38 +164,45 @@ object ArcLayout {
         val half = ICON_DIAMETER_DP * density / 2f
         val margin = 6f * density
         val result = ArrayList<Slot>()
-        var innerIdx = 0
+        fun slotAt(radius: Float, angle: Float, zone: ArcZone, ring: Int, index: Int) {
+            // 角度窗口已限制在安全区内，仍用夹紧而非丢弃，保证容量与实际绘制严格一致
+            val center = polarToScreenClamped(
+                plan.geo.cx, plan.geo.cy, radius, angle, side, screenW, screenH, half, margin
+            )
+            result.add(Slot(center, zone, ring, index))
+        }
+        for (i in 0 until INNER_COLUMN_SLOTS) {
+            val angle = plan.start + plan.sweep * ((i + 0.5f) / INNER_COLUMN_SLOTS)
+            slotAt(plan.innerRadius, angle, ArcZone.INNER, 0, i)
+        }
         var outerIdx = 0
-        plan.radii.forEachIndexed { idx, radius ->
+        plan.outerRadii.forEachIndexed { idx, radius ->
             val ring = idx + 1
-            val zone = if (ring == 1) ArcZone.INNER else ArcZone.OUTER
-            val cap = plan.caps[idx]
+            val cap = plan.outerCaps[idx]
             for (i in 0 until cap) {
                 val angle = plan.start + plan.sweep * ((i + 0.5f) / cap)
-                // 角度窗口已限制在安全区内，仍用夹紧而非丢弃，保证容量与实际绘制严格一致
-                val center = polarToScreenClamped(
-                    plan.geo.cx, plan.geo.cy, radius, angle, side, screenW, screenH, half, margin
-                )
-                val actionIndex = if (zone == ArcZone.INNER) innerIdx++ else outerIdx++
-                result.add(Slot(center, zone, ring, actionIndex))
+                slotAt(radius, angle, ArcZone.OUTER, ring, outerIdx++)
             }
         }
         return result
     }
 
-    /** 每环实际可绘制槽位数（配置页容量与实际绘制共用 ringSlots，不会出现配了却画不出来） */
+    /**
+     * 各列实际可绘制槽位数：第 1 项 = 第 3 列（固定 3 个），
+     * 后续各项 = 第 1 列及其向外扩展的各环容量（首环 ≥7、逐环递增）。
+     */
     fun ringCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> {
         val slots = ringSlots(settings, GestureSide.LEFT, screenW, screenH, density)
         val rings = slots.maxOfOrNull { it.ringIndex } ?: 1
-        return (1..rings).map { r -> slots.count { it.ringIndex == r } }
+        return (0..rings).map { r -> slots.count { it.ringIndex == r } }
     }
 
-    /** 二级轮盘（外侧各环）容量，供编辑页与设置页显示 */
+    /** 第 1 列（外侧各环）容量，供编辑页与设置页显示 */
     fun outerRingCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> =
         ringCapacities(settings, screenW, screenH, density).drop(1)
 
     /**
-     * 按「一级轮盘填满第 1 环、二级轮盘依次往外扩环」的顺序，把已配置图标放进同心环槽位。
+     * 按「第 3 列放 INNER、第 1 列从首环起填满再往外扩下一环」的顺序，把已配置图标放进三列同心环槽位。
      * 槽位几何只由系统图标弧的圆心/角度范围与图标格决定，与配置数量无关：
      * 增删图标只会改变显示个数，不会把整条弧重新铺开，因此排列始终整齐。
      * 实际使用与轮盘预览都不绘制「＋」号，添加入口只在轮盘组管理页。

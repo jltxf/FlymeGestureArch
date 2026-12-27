@@ -53,8 +53,8 @@ enum class ActionType(val display: String, val category: String) {
 
 /** 辅助手势槽位：inner=区域3（最多3个），outer=区域1（按 GestureEVO Ring 动态扩展） */
 enum class ArcZone(val display: String) {
-    INNER("第 1 环（一级轮盘）"),
-    OUTER("外侧环（二级轮盘）")
+    INNER("第 3 列（内侧环，最多 3 个）"),
+    OUTER("第 1 列（外侧环，自动扩环）")
 }
 
 data class QuickAction(

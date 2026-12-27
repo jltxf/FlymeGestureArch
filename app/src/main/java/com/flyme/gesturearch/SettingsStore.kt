@@ -18,7 +18,7 @@ object SettingsStore {
     private const val KEY_UNIFIED_MIGRATED = "unified_icons_v4"
     private const val KEY_DUAL_ARC_MIGRATED = "dual_arc_v5"
     private const val KEY_ICON_SIZE_MIGRATED = "icon_size_v6"
-    private const val KEY_RING_MIGRATED = "concentric_rings_v7"
+    private const val KEY_COLUMNS_MIGRATED = "three_columns_v8"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -78,7 +78,7 @@ object SettingsStore {
             cached.dualArcGapRings = 1.0f
             prefs.edit().putBoolean(KEY_DUAL_ARC_MIGRATED, true).apply()
             save(cached)
-            EventHub.log("设置", "INFO", "轮盘布局已改为跟随系统图标弧的同心圆环（首环至少 6 个）")
+            EventHub.log("设置", "INFO", "轮盘布局已改为三列同心圆（第 2 列为系统图标弧，第 1 列至少 7 个）")
         }
         // V6：旧版辅助图标内边距过大；直径已改为固定常量 ICON_DIAMETER_DP，不再读写配置
         if (!prefs.getBoolean(KEY_ICON_SIZE_MIGRATED, false)) {
@@ -88,19 +88,20 @@ object SettingsStore {
             EventHub.log("设置", "INFO",
                 "辅助图标直径固定 ${ICON_DIAMETER_DP}dp（对齐 Flyme 原生六键），已取消尺寸设置项")
         }
-        // V7：旧版一级轮盘最多 3 个图标，同心圆环第 1 环至少 6 个；从二级轮盘前部顺次补齐，
-        // 保持原有图标顺序不变，覆盖安装后第一环就能看到成排的同心弧图标。
-        if (!prefs.getBoolean(KEY_RING_MIGRATED, false)) {
+        // V8：三列同心圆布局。上一版把「第 1 环」补到 7 个图标，现在第 3 列只保留 3 个，
+        // 多出的图标按原顺序退回第 1 列前部，覆盖安装后立即呈现「3 / 系统六键 / 7+」三列。
+        if (!prefs.getBoolean(KEY_COLUMNS_MIGRATED, false)) {
+            var movedBack = 0
+            while (cached.innerButtons.size > 3) {
+                cached.outerButtons.add(0, cached.innerButtons.removeAt(cached.innerButtons.size - 1))
+                movedBack++
+            }
             val dm = context.resources.displayMetrics
             val caps = ArcLayout.ringCapacities(cached, dm.widthPixels, dm.heightPixels, dm.density)
-            val firstCap = (caps.firstOrNull() ?: 6).coerceAtMost(12)
-            while (cached.innerButtons.size < firstCap && cached.outerButtons.isNotEmpty()) {
-                cached.innerButtons.add(cached.outerButtons.removeAt(0))
-            }
-            prefs.edit().putBoolean(KEY_RING_MIGRATED, true).apply()
+            prefs.edit().putBoolean(KEY_COLUMNS_MIGRATED, true).apply()
             save(cached)
             EventHub.log("设置", "INFO",
-                "同心圆环布局：第 1 环 ${cached.innerButtons.size}/$firstCap 个，外侧 ${caps.drop(1).joinToString("+")} 个槽位")
+                "三列同心圆布局：第 3 列 ${cached.innerButtons.size}/3 个，第 1 列各环 ${caps.drop(1).joinToString("+")} 个槽位（退回 $movedBack 个图标）")
         }
     }
 

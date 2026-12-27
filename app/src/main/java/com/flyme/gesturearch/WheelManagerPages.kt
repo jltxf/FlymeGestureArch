@@ -149,7 +149,7 @@ object WheelManagerPages {
         activity.showCustomPage(scroll)
     }
 
-    /** 每环可容纳的图标数（与实际绘制槽位共用同一套同心环几何） */
+    /** 各列容量：第 1 项 = 第 3 列（3 个），后续 = 第 1 列及向外扩展各环（与实际绘制共用同一套几何） */
     private fun ringLimits(activity: MainActivity): List<Int> {
         val (sw, sh) = OverlayController.screenSize(activity)
         return ArcLayout.ringCapacities(
@@ -162,12 +162,13 @@ object WheelManagerPages {
     /** ＋号入口：直接进入「添加图标」界面（动作设置 → 选择要触发的事件） */
     private fun openAddIcon(activity: MainActivity) {
         val s = SettingsStore.get()
-        // 与绘制顺序一致：先填满第 1 环（一级轮盘），再往外环扩，避免内环空着、外环先堆图标
+        // 优先填第 1 列（外侧环）：首环至少 7 个，铺满后自动扩到容量更大的下一环；
+        // 第 3 列固定 3 个，一般通过「编辑轮盘内容」单独调整。
         val limits = ringLimits(activity)
-        val innerLimit = limits.firstOrNull() ?: 6
-        val zone = if (s.innerButtons.size < innerLimit) ArcZone.INNER else ArcZone.OUTER
+        val outerCap = limits.drop(1).sum()
+        val zone = if (s.outerButtons.size < outerCap) ArcZone.OUTER else ArcZone.INNER
         val list = s.buttonsFor(GestureSide.LEFT, zone)
-        val limit = if (zone == ArcZone.INNER) innerLimit else limits.drop(1).sum()
+        val limit = if (zone == ArcZone.INNER) (limits.firstOrNull() ?: 3) else outerCap
         if (list.size >= limit) {
             Toast.makeText(activity, "轮盘已放满，请先删除或调整轮盘样式", Toast.LENGTH_SHORT).show()
             return
@@ -182,7 +183,7 @@ object WheelManagerPages {
         box.addView(navCard(activity, "轮盘组",
             "你可以创建多个轮盘组，其中每个轮盘组的数据都是独立的，你可以通过下面的卡片分别设置其内容，然后通过不同的手势调用不同的轮盘组") {
             infoPage(activity, "轮盘组",
-                "当前使用「默认」轮盘组：左右侧系统手势、所有前台应用统一使用同一套图标，只按侧别镜像位置。\n\n第 1 环 ${s.innerButtons.size} 个 · 外侧环 ${s.outerButtons.size} 个，沿系统图标弧同圆心向外排布。")
+                "当前使用「默认」轮盘组：左右侧系统手势、所有前台应用统一使用同一套图标，只按侧别镜像位置。\n\n第 3 列 ${s.innerButtons.size} 个 · 第 2 列为系统六键 · 第 1 列 ${s.outerButtons.size} 个，三列同心圆排布。")
         })
 
         box.addView(navCard(activity, "轮盘预览",
@@ -227,7 +228,7 @@ object WheelManagerPages {
         inner.addView(settingRow(activity, "一级轮盘样式",
             "调整主轮盘的大小、偏移、圆角、矩形布局等视觉参数") { openPrimaryStyle(activity) })
         inner.addView(settingRow(activity, "二级轮盘样式",
-            "调整二级轮盘（外侧同心环）的环数与数量分布") { openSecondaryStyle(activity) })
+            "调整第 1 列（外侧环）的环数与数量分布") { openSecondaryStyle(activity) })
         inner.addView(settingRow(activity, "杂项设置",
             "调整轮盘提示、震动等辅助表现与收起手势的方式") {
             infoPage(activity, "杂项设置",
@@ -315,12 +316,12 @@ object WheelManagerPages {
         val (scroll, box) = page(activity, "编辑轮盘内容") { openHome(activity) }
         val s = SettingsStore.get()
         val limits = ringLimits(activity)
-        box.addView(navCard(activity, "第 1 环（一级轮盘）",
-            "同心环最内侧，至少 6 个槽位，当前上限 ${limits.firstOrNull() ?: 6} 个；已添加 ${s.innerButtons.size} 个，点此增删图标、调整顺序") {
+        box.addView(navCard(activity, "第 3 列（内侧环）",
+            "系统图标弧内侧一列，固定只放 3 个图标；已添加 ${s.innerButtons.size} 个，点此增删图标、调整顺序") {
             ActionSetupPages.openZoneManager(activity, GestureSide.LEFT, ArcZone.INNER)
         })
-        box.addView(navCard(activity, "外侧各环（二级轮盘）",
-            "沿系统图标弧同圆心向外扩展，每环容量递增：${limits.drop(1).joinToString(" + ")}；已添加 ${s.outerButtons.size} / ${limits.drop(1).sum()} 个") {
+        box.addView(navCard(activity, "第 1 列（外侧环）",
+            "系统图标弧外侧，首环至少 7 个，铺满后向外扩环且每环容量递增：${limits.drop(1).joinToString(" + ")}；已添加 ${s.outerButtons.size} / ${limits.drop(1).sum()} 个") {
             ActionSetupPages.openZoneManager(activity, GestureSide.LEFT, ArcZone.OUTER)
         })
         box.addView(finishBar(activity))
@@ -338,12 +339,12 @@ object WheelManagerPages {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
             addView(TextView(activity).apply {
-                text = "第 1 环相对系统图标弧的间距（单位：图标格）"
+                text = "第 1 / 3 列相对第 2 列（系统图标弧）的间距（单位：图标格）"
                 textSize = 17f; setTextColor(TEXT)
                 setTypeface(null, Typeface.BOLD)
             })
             addView(TextView(activity).apply {
-                text = "辅助图标与系统六键弧共用圆心与角度范围，沿半径向外排成等距同心环"
+                text = "第 2 列为系统六键弧；辅助图标在第 1 列（外侧）与第 3 列（内侧），三列共用圆心与角度范围"
                 textSize = 13f; setTextColor(SUB)
                 setPadding(0, dp(activity, 6f), 0, dp(activity, 10f))
             })
@@ -367,8 +368,8 @@ object WheelManagerPages {
                 Toast.makeText(activity, "已应用：$title", Toast.LENGTH_SHORT).show()
                 openSecondaryStyle(activity)
             })
-        option("同心圆环数：${s.outerMaxRings} 环（点此 +1，最多 6）",
-            "各环角度窗口跟随系统图标弧，半径每外扩一环容量递增；填满当前环后向外扩下一环") {
+        option("第 1 列最多环数：${s.outerMaxRings} 环（点此 +1，最多 6）",
+            "首环至少 7 个；铺满屏幕后向外扩下一环，每环容量递增；实际环数由屏幕安全区自动收敛") {
             s.outerMaxRings = (s.outerMaxRings % 6) + 1
         }
         box.addView(finishBar(activity))
