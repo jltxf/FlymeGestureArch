@@ -316,6 +316,9 @@ class MainActivity : Activity() {
             "基准半径 ${geo.radius.roundToInt()}px（比例 ${s.arcRadiusRatio.toString().take(7)}）· " +
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
             if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
+        base.addView(label(this,
+            "辅助图标以系统图标弧为中间基准，内弧在其下方、外弧在其上方，各隔 ${s.dualArcGapRings} 个按钮格；" +
+                "校准只微调角度与基准半径，圆心沿用 Tasker 标定（短弧无法可靠定圆心）。", 12f))
         base.addView(row(this,
             primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
                 ArcCalibrator.start { result ->
@@ -394,17 +397,22 @@ class MainActivity : Activity() {
             base.addView(seekRow(this, "区域1 外弧最多环数（填满扩下一环）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save(); switchTab(1)
             })
-            val sweepSpinner = spinner(this, arrayOf("象限弧 90°（推荐）", "宽弧 140°"),
-                if (s.outerSweepAngle >= 115f) 1 else 0)
+            val sweepSpinner = spinner(this,
+                arrayOf("跟随系统图标弧（推荐，上下两边平行）", "象限弧 90°", "宽弧 140°"),
+                when { s.outerSweepAngle >= 115f -> 2; s.outerSweepAngle > 0f -> 1; else -> 0 })
             sweepSpinner.setOnItemSelectedListener(object : android.widget.AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: android.widget.AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
-                    s.outerSweepAngle = if (pos == 1) 140f else 90f
+                    s.outerSweepAngle = when (pos) { 1 -> 90f; 2 -> 140f; else -> 0f }
                     SettingsStore.save()
                 }
                 override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
             })
             base.addView(label(this, "区域1 外弧张角（填满当前环后向外扩下一环）", 12f))
             base.addView(sweepSpinner)
+            base.addView(seekRow(this, "内/外弧相对系统图标间距（1.0 = 一个按钮格）",
+                (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
+                s.dualArcGapRings = it / 10f; SettingsStore.save()
+            })
         }
         val methods = arrayOf("广播 + 空白触摸（推荐）", "仅广播", "仅空白触摸", "模拟返回键", "不处理")
         val methodKeys = arrayOf("BROADCAST_TAP", "BROADCAST", "TAP", "BACK", "NONE")
@@ -553,7 +561,9 @@ class MainActivity : Activity() {
             "显示广播 Tag" to s.logTagStop,
             "显示广播关键字" to s.logMsgStop,
             "空白点击 Tag" to s.logTagBlank,
-            "空白点击关键字" to s.logMsgBlank
+            "空白点击关键字" to s.logMsgBlank,
+            "面板结束 Tag" to s.logTagPanelGone,
+            "面板结束关键字" to s.logMsgPanelGone
         )
         val edits = fields.map { (title, value) ->
             card.addView(label(this, title, 12f))
@@ -585,6 +595,8 @@ class MainActivity : Activity() {
                 s.logMsgStop = map["显示广播关键字"]?.text.toString().ifBlank { "com.flyme.ACTION_STOP_ONE_HANDED" }
                 s.logTagBlank = map["空白点击 Tag"]?.text.toString().ifBlank { "SystemGesture-MzPhoneWindowManager" }
                 s.logMsgBlank = map["空白点击关键字"]?.text.toString().ifBlank { "interceptMotionBeforeQueueing" }
+                s.logTagPanelGone = map["面板结束 Tag"]?.text.toString().ifBlank { "SystemGesture-SystemGesture" }
+                s.logMsgPanelGone = map["面板结束关键字"]?.text.toString().ifBlank { "mIsEnteringRecents is ture" }
                 SettingsStore.save()
                 if (LogcatMonitorService.isRunning) {
                     LogcatMonitorService.stop(this)

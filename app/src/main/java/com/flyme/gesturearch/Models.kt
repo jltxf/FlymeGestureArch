@@ -86,7 +86,7 @@ data class AppSettings(
     var arcCenterYRatio: Float = 0.9374f,
     var arcStartAngle: Float = -79.7f,        // 第 1 个菜单角度
     var arcEndAngle: Float = -10.6f,          // 第 6 个菜单角度
-    var arcOffsetDp: Float = -18f,            // 相对 Flyme 拱形的径向偏移（负=内侧跟随，-18dp 对应 Tasker 3/4 按钮模板的半径）
+    var arcOffsetDp: Float = 0f,               // 相对标定原生弧的整体径向微调（dp，负=整体向内）
     var buttonDiameterDp: Int = 56,           // 参考 GestureEVO ActionConfig.itemDiameter=55dp
     var iconPaddingDp: Int = 10,              // 参考 ActionConfig.iconPadding
     var backgroundAlpha: Int = 205,
@@ -106,7 +106,8 @@ data class AppSettings(
     var plusMode: Boolean = true,                  // 空白 + 号逐步添加模式（初始内外弧各一个 +）
     var innerMaxCount: Int = 3,                    // 区域3（内弧）最多 3 个图标
     var outerMaxRings: Int = 4,                    // 区域1（外弧）最多扩 4 个半圆弧
-    var outerSweepAngle: Float = 90f,              // 外弧张角（角落象限 90°，可切宽弧 140°）
+    var outerSweepAngle: Float = 0f,               // 外弧张角：0=跟随系统图标弧角度范围，另可 90/140
+    var dualArcGapRings: Float = 1.0f,              // 内/外弧相对原生按钮弧的间距（单位：按钮直径+间隙）
     var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp
     var outerRadiusStep: Float = 1.3f,             // GestureEVO 每环半径步进 itemDiameter * 1.3
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
@@ -119,6 +120,8 @@ data class AppSettings(
     var logMsgStop: String = "Sending non-protected broadcast com.flyme.ACTION_STOP_ONE_HANDED from system",
     var logTagBlank: String = "SystemGesture-MzPhoneWindowManager",
     var logMsgBlank: String = "interceptMotionBeforeQueueing",
+    var logTagPanelGone: String = "SystemGesture-SystemGesture",
+    var logMsgPanelGone: String = "mIsEnteringRecents is ture",
     // 左右统一同一套图标：side 只用于拱形镜像定位，不再区分按钮组。
     // 沿用旧 JSON 键（innerLeftButtons / outerLeftButtons）保证旧配置导入不丢图标
     @SerializedName("innerLeftButtons") var innerButtons: MutableList<QuickAction> = mutableListOf(),

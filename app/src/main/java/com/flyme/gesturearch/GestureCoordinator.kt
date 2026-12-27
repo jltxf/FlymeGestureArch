@@ -12,6 +12,9 @@ import kotlin.math.roundToInt
  *    并延迟 blankTouchDelayMs（Tasker 为 400ms）后启用「点击空白」监听
  * 3) SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing -> 在空白监听启用期间点击空白，
  *    立即关闭「点击空白」监听（单次触发）并收起全部增强按钮
+ * 4) SystemGesture-SystemGesture mIsEnteringRecents / WindowModeSlidGesture onRecentVisibilityChanged
+ *    -> 原生六键面板被系统手势（上滑进最近任务等）结束，同步收起增强按钮。
+ *    这类 ACTION_DOWN 也会命中 SIDE，但不会发 ACTION_STOP_ONE_HANDED，所以不能只靠第 2 条恢复监听。
  *
  * 无障碍服务不再参与「手势是否出现/消失」的判定，仅作为悬浮窗绘制的可选回退通道。
  */
@@ -30,6 +33,7 @@ object GestureCoordinator {
     private var armRunnable: Runnable? = null
     private var hideRunnable: Runnable? = null
     private var blankCloseRunnable: Runnable? = null
+    private var sideRecoveryRunnable: Runnable? = null
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
 
@@ -49,6 +53,11 @@ object GestureCoordinator {
         blankCloseRunnable = null
     }
 
+    private fun cancelSideRecovery() {
+        sideRecoveryRunnable?.let { handler.removeCallbacks(it) }
+        sideRecoveryRunnable = null
+    }
+
     /** 无障碍服务连接/断开：仅用于登记悬浮窗绘制的回退通道 */
     fun registerService(service: AccessibilityService?) {
         OverlayController.registerFallbackService(service)
@@ -60,6 +69,7 @@ object GestureCoordinator {
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
+        cancelSideRecovery()
         cancelHide()
         suppressFor(600L)
         clearSide()
@@ -81,6 +91,7 @@ object GestureCoordinator {
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
+        cancelSideRecovery()
         cancelHide()
         suppressFor(1_500L)
         clearSide()
@@ -93,14 +104,26 @@ object GestureCoordinator {
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
+        cancelSideRecovery()
         cancelHide()
         suppressUntilMs = 0L
         recordSide(detected, "logcat x=$x")
         EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> 关闭「点击空白」监听，等待显示广播")
+        // 不是每个 ACTION_DOWN 都会呼出六键：上滑进最近任务等手势不发 STOP 广播。
+        // 原实现只在 STOP 里恢复监听，导致这种情况监听永久关闭、增强按钮残留。
+        if (OverlayController.isShowing && SettingsStore.get().closeOnBlankTouch) {
+            sideRecoveryRunnable = Runnable {
+                sideRecoveryRunnable = null
+                if (side == null || !OverlayController.isShowing) return@Runnable
+                blankTouchArmed = true
+                EventHub.log("手势", "DEBUG", "新手势未产生显示广播 -> 恢复「点击空白」监听")
+            }.also { handler.postDelayed(it, 600L) }
+        }
     }
 
     /** ② 显示触发（Tasker Profile 82 / Task 83）：有左右值才显示，显示后清空左右值并延迟启用空白监听 */
     fun onStopBroadcast() {
+        cancelSideRecovery()
         val settings = SettingsStore.get()
         val s = side
         if (s == null) {
@@ -183,6 +206,7 @@ object GestureCoordinator {
             // Tasker Profile 84 触发后立即禁用自身：只响应一次
             blankTouchArmed = false
             cancelArm()
+            cancelSideRecovery()
             cancelHide()
             suppressFor(800L)
             clearSide()
@@ -203,6 +227,7 @@ object GestureCoordinator {
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
+        cancelSideRecovery()
         cancelHide()
         suppressFor(1_500L)
         clearSide()
@@ -258,13 +283,31 @@ object GestureCoordinator {
         hideRunnable = null
     }
 
-    enum class MatchKind { SIDE, STOP, BLANK }
+    /** ④ 原生六键面板被系统手势结束（上滑进最近任务等），与空白点击监听状态无关 */
+    private fun onPanelGone(reason: String) {
+        if (!OverlayController.isShowing) return
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelSideRecovery()
+        cancelHide()
+        suppressFor(400L)
+        clearSide()
+        OverlayController.dismiss(immediate = true)
+        EventHub.log("手势", "INFO", "[$reason] -> 原生手势面板结束，同步收起增强按钮")
+    }
+
+    enum class MatchKind { SIDE, STOP, BLANK, PANEL_GONE }
 
     /** 精确规则 + 宽松规则：兼容不同 Flyme 版本 SystemGesture 日志的细微差异 */
     fun matchLogKind(tag: String, message: String, s: AppSettings): MatchKind? {
         if (tag == s.logTagSide && message.contains(s.logMsgSide)) return MatchKind.SIDE
         if (tag == s.logTagStop && message.contains(s.logMsgStop)) return MatchKind.STOP
         if (tag == s.logTagBlank && message.contains(s.logMsgBlank)) return MatchKind.BLANK
+        if (tag == s.logTagPanelGone && message.contains(s.logMsgPanelGone)) return MatchKind.PANEL_GONE
+        if (tag == "WindowModeSlidGesture" &&
+            message.contains("onRecentVisibilityChanged") && message.contains("type = 1")
+        ) return MatchKind.PANEL_GONE
         if (!s.logLooseMatch) return null
         val t = tag.lowercase()
         val m = message.lowercase()
@@ -278,6 +321,9 @@ object GestureCoordinator {
         if (t.contains("mzphonewindowmanager") && m.contains("interceptmotionbeforequeueing")) {
             return MatchKind.BLANK
         }
+        if (m.contains("misenteringrecents") && m.contains("ture")) return MatchKind.PANEL_GONE
+        if (t.contains("windowmodeslidgesture") && m.contains("onrecentvisibilitychanged") &&
+            m.contains("type = 1")) return MatchKind.PANEL_GONE
         return null
     }
 
@@ -314,6 +360,7 @@ object GestureCoordinator {
                 EventHub.emit(GestureEvent.BlankTouch(message))
                 onBlankTouch(message)
             }
+            MatchKind.PANEL_GONE -> onPanelGone(if (message.contains("mIsEnteringRecents")) "进入最近任务" else "最近任务显示")
             null -> Unit
         }
     }

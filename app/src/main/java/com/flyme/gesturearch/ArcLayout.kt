@@ -39,17 +39,31 @@ object ArcLayout {
         val actionIndex: Int
     )
 
+    /** 外弧角度跨度：0 表示与系统图标弧同角度范围，保证三条弧平行分层 */
+    private fun effectiveSweep(settings: AppSettings): Float =
+        if (settings.outerSweepAngle <= 0f)
+            (settings.arcEndAngle - settings.arcStartAngle).coerceAtLeast(30f)
+        else settings.outerSweepAngle.coerceIn(30f, 180f)
+
+    /** 原生系统图标弧半径（Tasker 标定 + 用户径向微调） */
+    private fun nativeRadius(settings: AppSettings, radius: Float, density: Float): Float =
+        max(80f * density, radius + settings.arcOffsetDp * density)
+
+    /** 内外弧相对原生图标弧的间距，至少 0.4 个按钮格 */
+    private fun arcGap(settings: AppSettings, cell: Float): Float =
+        cell * settings.dualArcGapRings.coerceIn(0.4f, 3f)
+
     /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量 */
     fun outerRingCapacities(settings: AppSettings, screenW: Int, density: Float): List<Int> {
         val diameter = settings.buttonDiameterDp * density
         val gap = settings.outerGapDp * density
         val cell = diameter + gap
-        val base = max(80f * density, screenW * settings.arcRadiusRatio + settings.arcOffsetDp * density)
-        val radius = base + cell * 1.3f
-        val sweep = settings.outerSweepAngle.coerceIn(45f, 180f)
+        val base = nativeRadius(settings, screenW * settings.arcRadiusRatio, density) +
+            arcGap(settings, cell)
+        val sweep = effectiveSweep(settings)
         val step = diameter * settings.outerRadiusStep
         return (0 until settings.outerMaxRings.coerceIn(1, 6)).map { i ->
-            val r = radius + i * step
+            val r = base + i * step
             val ratio = (cell / (2f * r)).coerceIn(0f, 1f).toDouble()
             val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
             if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
@@ -57,10 +71,10 @@ object ArcLayout {
     }
 
     /**
-     * 双弧动态槽位：
-     * - 区域3（INNER）：最多 innerMaxCount（默认3）个图标，未满时末尾附一个「+」
-     * - 区域1（OUTER）：按 GestureEVO Ring 公式逐环扩展（半径步进 diameter*1.3，奇偶环反序），
-     *   填满当前环后自动扩下一环，最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
+     * 双弧动态槽位（以 Tasker 标定的「原生六键弧」为中间基准，辅助图标分布在其上下两侧）：
+     * - 区域3（INNER）：原生弧靠圆心一侧（屏幕下方），最多 innerMaxCount（默认3）个，未满时末尾附一个「+」
+     * - 区域1（OUTER）：原生弧远离圆心一侧（屏幕上方），按 GestureEVO Ring 公式逐环扩展
+     *   （半径步进 diameter*1.3，奇偶环反序），最多 outerMaxRings（默认4）环，未满时末尾附一个「+」
      */
     fun computeDualArcSlots(
         settings: AppSettings,
@@ -77,11 +91,14 @@ object ArcLayout {
         val half = diameter / 2f
         val margin = 6f * density
         val geo = defaultGeometry(settings, screenW, screenH)
-        val innerRadius = max(80f * density, geo.radius + settings.arcOffsetDp * density)
+        val native = nativeRadius(settings, geo.radius, density)
+        val gapPx = arcGap(settings, cell)
+        // 内弧/外弧分别放在原生六键弧的两侧，各隔开一个按钮格，避免与系统图标重叠
+        val innerRadius = max(80f * density, native - gapPx)
         val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
         val result = ArrayList<Slot>()
 
-        // ① 区域3：内弧，最多 3 个
+        // ① 区域3：内弧（原生弧靠圆心一侧），最多 3 个
         val innerMax = settings.innerMaxCount.coerceIn(1, 6)
         val innerVisible = innerCount.coerceIn(0, innerMax)
         val innerSlots = innerVisible + if (innerVisible < innerMax) 1 else 0
@@ -93,11 +110,11 @@ object ArcLayout {
             result.add(Slot(center, ArcZone.INNER, 0, i == innerVisible, i))
         }
 
-        // ② 区域1：外弧，GestureEVO Ring 动态容量 + 最多 4 环
-        val sweep = settings.outerSweepAngle.coerceIn(45f, 140f)
+        // ② 区域1：外弧（原生弧远离圆心一侧），GestureEVO Ring 动态容量 + 最多 4 环
+        val sweep = effectiveSweep(settings)
         val mid = geo.startAngle + innerSpan / 2f
         val outerStart = mid - sweep / 2f
-        var ringRadius = innerRadius + cell * 1.3f
+        var ringRadius = native + gapPx
         val step = diameter * settings.outerRadiusStep
         // 生成所有环的候选槽位，仅保留落在屏幕安全区内的点，避免越界裁剪导致按钮重叠
         val safe = ArrayList<Slot>()
@@ -184,7 +201,7 @@ object ArcLayout {
         // 纯日志模型：不再依赖无障碍节点拟合，直接使用 Tasker 六点标定拱形
         val geo = defaultGeometry(settings, screenW, screenH)
 
-        val radius = max(80f * density, geo.radius + settings.arcOffsetDp * density)
+        val radius = nativeRadius(settings, geo.radius, density)
         val positions = ArrayList<PointF>(n)
         for (i in 0 until n) {
             val t = if (n == 1) 0.5f else i.toFloat() / (n - 1)
@@ -296,9 +313,20 @@ object ArcLayout {
         val canTuneAngles = inliers.size >= 5 &&
                 (a1 - a0) >= priorSpan * 0.8f &&
                 maxDev <= prior.radius * 0.15f
-        return if (canTuneAngles) {
-            PriorFitResult(ArcGeometry(prior.cx, prior.cy, prior.radius, a0, a1),
+        if (canTuneAngles) {
+            return PriorFitResult(ArcGeometry(prior.cx, prior.cy, prior.radius, a0, a1),
                 inliers.size, maxDev, "先验约束（微调角度）")
+        }
+        // 短弧无法可靠定位圆心，但实测点的径向信息足以微调「外弧基准半径」：
+        // 只有偏差在 2%~15% 之间才采用，避免个别误检点把整条弧拉偏。
+        val meanRadius = inliers.map { p ->
+            val dx = p.x - prior.cx; val dy = p.y - prior.cy
+            sqrt(dx.toDouble() * dx + dy.toDouble() * dy).toFloat()
+        }.average().toFloat()
+        val delta = abs(meanRadius - prior.radius)
+        return if (delta >= prior.radius * 0.02f && delta <= prior.radius * 0.15f) {
+            PriorFitResult(ArcGeometry(prior.cx, prior.cy, meanRadius, prior.startAngle, prior.endAngle),
+                inliers.size, maxDev, "先验约束（基准半径微调）")
         } else {
             PriorFitResult(prior, inliers.size, maxDev, "先验校验（保留 Tasker 标定）")
         }
