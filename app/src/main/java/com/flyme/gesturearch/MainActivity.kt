@@ -357,7 +357,8 @@ class MainActivity : Activity() {
         base.addView(seekRow(this, "拱形径向偏移（负=内侧跟随）", s.arcOffsetDp.toInt(), -220, 120, " dp") {
             s.arcOffsetDp = it.toFloat(); SettingsStore.save()
         })
-        base.addView(seekRow(this, "按钮直径", s.buttonDiameterDp, 40, 84, " dp") {
+        base.addView(seekRow(this, "辅助图标直径（默认 40dp ≈ 系统图标，过大易被屏幕边缘挤掉）",
+            s.buttonDiameterDp, 28, 72, " dp") {
             s.buttonDiameterDp = it; SettingsStore.save()
         })
         base.addView(seekRow(this, "背景不透明度", s.backgroundAlpha, 60, 255, "") {
@@ -447,9 +448,8 @@ class MainActivity : Activity() {
         base.addView(closeSpinner)
         box.addView(base)
 
-        val caps = ArcLayout.outerRingCapacities(
-            s, OverlayController.screenSize(this).first, resources.displayMetrics.density
-        )
+        val (capW, capH) = OverlayController.screenSize(this)
+        val caps = ArcLayout.outerRingCapacities(s, capW, capH, resources.displayMetrics.density)
         val outerCap = caps.sum()
         val zoneCard = card(this, "轮盘组管理")
         zoneCard.addView(label(this,

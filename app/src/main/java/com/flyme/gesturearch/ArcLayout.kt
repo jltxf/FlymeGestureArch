@@ -3,6 +3,7 @@ package com.flyme.gesturearch
 import android.graphics.PointF
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.asin
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -53,20 +54,67 @@ object ArcLayout {
     private fun arcGap(settings: AppSettings, cell: Float): Float =
         cell * settings.dualArcGapRings.coerceIn(0.4f, 3f)
 
-    /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量 */
-    fun outerRingCapacities(settings: AppSettings, screenW: Int, density: Float): List<Int> {
+    /**
+     * 某个半径上、屏幕安全区允许的角度区间（角落象限 -90°~0°，统一为左侧坐标系）。
+     * 内弧半径比原生弧小、圆心又在屏幕外（cx<0），靠近垂直方向的槽位极易越出左边缘；
+     * 以前靠「越界返回 null → continue 丢弃槽位」处理，导致内弧配置 3 个只画 2 个，且 actionIndex 错位。
+     */
+    private fun screenAngleRange(
+        geo: ArcGeometry, radius: Float, screenW: Int, screenH: Int,
+        half: Float, margin: Float
+    ): Pair<Float, Float> {
+        val pad = 2f                 // 额外余量，避免贴边时浮点误差被判越界
+        val xMin = half + margin + pad
+        val xMax = screenW - half - margin - pad
+        val yMin = half + margin + pad
+        val yMax = screenH - half - margin - pad
+        val loX = ((xMin - geo.cx) / radius).toDouble().coerceIn(-1.0, 1.0)
+        val hiX = ((xMax - geo.cx) / radius).toDouble().coerceIn(-1.0, 1.0)
+        // [-180°,0°] 上 cos 单调递增：cos(a) >= loX 等价于 a >= -acos(loX)
+        var low = -Math.toDegrees(acos(loX)).toFloat()
+        var high = -Math.toDegrees(acos(hiX)).toFloat()
+        // [-90°,0°] 上 sin 单调递增
+        val loY = ((yMin - geo.cy) / radius).toDouble().coerceIn(-1.0, 1.0)
+        val hiY = ((yMax - geo.cy) / radius).toDouble().coerceIn(-1.0, 1.0)
+        low = maxOf(low, Math.toDegrees(asin(loY)).toFloat(), -90f)
+        high = minOf(high, Math.toDegrees(asin(hiY)).toFloat(), 0f)
+        return if (high <= low) low to low else low to high
+    }
+
+    /** 把期望的角度窗口裁剪到屏幕安全区，返回 (起始角, 张角)；配置页容量与实际槽位共用此函数 */
+    private fun ringWindow(
+        geo: ArcGeometry, radius: Float, wantedStart: Float, wantedSweep: Float,
+        screenW: Int, screenH: Int, half: Float, margin: Float
+    ): Pair<Float, Float> {
+        val (lo, hi) = screenAngleRange(geo, radius, screenW, screenH, half, margin)
+        val start = wantedStart.coerceIn(lo, hi)
+        val end = (wantedStart + wantedSweep).coerceIn(lo, hi)
+        return start to (end - start).coerceAtLeast(0f)
+    }
+
+    /** 外弧张角起点（跟随系统图标弧中心） */
+    private fun outerWantedStart(settings: AppSettings, geo: ArcGeometry, sweep: Float): Float {
+        val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
+        return geo.startAngle + innerSpan / 2f - sweep / 2f
+    }
+
+    /** 按 GestureEVO BaseActionView.Ring 公式计算外弧每环容量（已扣除屏幕安全区裁掉的角度） */
+    fun outerRingCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> {
         val diameter = settings.buttonDiameterDp * density
-        val gap = settings.outerGapDp * density
-        val cell = diameter + gap
-        val base = nativeRadius(settings, screenW * settings.arcRadiusRatio, density) +
-            arcGap(settings, cell)
+        val cell = diameter + settings.outerGapDp * density
+        val half = diameter / 2f
+        val margin = 6f * density
+        val geo = defaultGeometry(settings, screenW, screenH)
+        val base = nativeRadius(settings, geo.radius, density) + arcGap(settings, cell)
         val sweep = effectiveSweep(settings)
+        val wantedStart = outerWantedStart(settings, geo, sweep)
         val step = diameter * settings.outerRadiusStep
         return (0 until settings.outerMaxRings.coerceIn(1, 6)).map { i ->
             val r = base + i * step
+            val (_, span) = ringWindow(geo, r, wantedStart, sweep, screenW, screenH, half, margin)
             val ratio = (cell / (2f * r)).coerceIn(0f, 1f).toDouble()
             val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
-            if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
+            if (itemAngle <= 0f || span <= 0f) 0 else floor(span / itemAngle).toInt()
         }
     }
 
@@ -97,36 +145,47 @@ object ArcLayout {
         // 内弧/外弧分别放在原生六键弧的两侧，各隔开一个按钮格，避免与系统图标重叠
         val innerRadius = max(80f * density, native - gapPx)
         val innerSpan = (geo.endAngle - geo.startAngle).coerceAtLeast(30f)
+        // 内弧先按屏幕安全区收缩角度窗口，再均匀铺开槽位：不丢弃任何已配置图标
+        val (innerStart, innerSafeSpan) = ringWindow(
+            geo, innerRadius, geo.startAngle, innerSpan, screenW, screenH, half, margin
+        )
         val result = ArrayList<Slot>()
 
         // ① 区域3：内弧（原生弧靠圆心一侧），最多 3 个
         val innerMax = settings.innerMaxCount.coerceIn(1, 6)
         val innerVisible = innerCount.coerceIn(0, innerMax)
         val innerSlots = innerVisible + if (includePlus && innerVisible < innerMax) 1 else 0
+        var innerActionIdx = 0
         for (i in 0 until innerSlots) {
+            val isPlus = includePlus && i == innerVisible
             val t = if (innerSlots == 1) 0.5f else i.toFloat() / (innerSlots - 1)
-            val angle = geo.startAngle + innerSpan * t
-            val center = polarToScreen(geo.cx, geo.cy, innerRadius, angle, side, screenW, screenH, half, margin)
-                ?: continue
-            result.add(Slot(center, ArcZone.INNER, 0, includePlus && i == innerVisible, i))
+            val angle = innerStart + innerSafeSpan * t
+            // 内弧槽位用夹紧而非丢弃，保证 actionIndex 与配置列表严格一一对应
+            val center = polarToScreenClamped(
+                geo.cx, geo.cy, innerRadius, angle, side, screenW, screenH, half, margin
+            )
+            result.add(Slot(center, ArcZone.INNER, 0, isPlus, if (isPlus) innerVisible else innerActionIdx))
+            if (!isPlus) innerActionIdx++
         }
 
         // ② 区域1：外弧（原生弧远离圆心一侧），GestureEVO Ring 动态容量 + 最多 4 环
         val sweep = effectiveSweep(settings)
-        val mid = geo.startAngle + innerSpan / 2f
-        val outerStart = mid - sweep / 2f
+        val outerStart = outerWantedStart(settings, geo, sweep)
         var ringRadius = native + gapPx
         val step = diameter * settings.outerRadiusStep
-        // 生成所有环的候选槽位，仅保留落在屏幕安全区内的点，避免越界裁剪导致按钮重叠
+        // 生成所有环的候选槽位；角度窗口已裁到安全区内，容量与配置页上限一致
         val safe = ArrayList<Slot>()
         var reverse = false
         for (ringIdx in 0 until settings.outerMaxRings.coerceIn(1, 6)) {
+            val (rStart, rSweep) = ringWindow(
+                geo, ringRadius, outerStart, sweep, screenW, screenH, half, margin
+            )
             val ratio = (cell / (2f * ringRadius)).coerceIn(0f, 1f).toDouble()
             val itemAngle = Math.toDegrees(2.0 * asin(ratio)).toFloat()
-            val cap = if (itemAngle <= 0f) 0 else floor(sweep / itemAngle).toInt()
+            val cap = if (itemAngle <= 0f || rSweep <= 0f) 0 else floor(rSweep / itemAngle).toInt()
             for (i in 0 until cap) {
                 val k = if (reverse) cap - 1 - i else i
-                val angle = outerStart + sweep * ((k + 0.5f) / cap)
+                val angle = rStart + rSweep * ((k + 0.5f) / cap)
                 val center = polarToScreen(geo.cx, geo.cy, ringRadius, angle, side, screenW, screenH, half, margin)
                 if (center != null) safe.add(Slot(center, ArcZone.OUTER, ringIdx + 1, false, 0))
             }
@@ -154,6 +213,21 @@ object ArcLayout {
         if (x < half + margin || x > screenW - half - margin ||
             y < half + margin || y > screenH - half - margin) return null
         return PointF(x, y)
+    }
+
+    /** 内弧专用：屏幕安全区夹紧，绝不因越界丢弃槽位 */
+    private fun polarToScreenClamped(
+        cx: Float, cy: Float, radius: Float, angleDeg: Float,
+        side: GestureSide, screenW: Int, screenH: Int, half: Float, margin: Float
+    ): PointF {
+        val rad = angleDeg.toDouble() * PI / 180.0
+        var x = cx + radius * cos(rad).toFloat()
+        val y = cy + radius * sin(rad).toFloat()
+        if (side == GestureSide.RIGHT) x = screenW - x
+        return PointF(
+            x.coerceIn(half + margin, screenW - half - margin),
+            y.coerceIn(half + margin, screenH - half - margin)
+        )
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry = ArcGeometry(

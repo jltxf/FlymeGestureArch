@@ -87,8 +87,9 @@ data class AppSettings(
     var arcStartAngle: Float = -79.7f,        // 第 1 个菜单角度
     var arcEndAngle: Float = -10.6f,          // 第 6 个菜单角度
     var arcOffsetDp: Float = 0f,               // 相对标定原生弧的整体径向微调（dp，负=整体向内）
-    var buttonDiameterDp: Int = 56,           // 参考 GestureEVO ActionConfig.itemDiameter=55dp
-    var iconPaddingDp: Int = 10,              // 参考 ActionConfig.iconPadding
+    // 与 Flyme 原生六键图标尺寸对齐（约 40dp）；过大会挤出屏幕安全区、互相遮挡
+    var buttonDiameterDp: Int = 40,
+    var iconPaddingDp: Int = 6,               // 参考 ActionConfig.iconPadding
     var backgroundAlpha: Int = 205,
     var animationDurationMs: Long = 0L,          // 0=即时显示/消失，可在设置里调淡入动画
     var overlayMode: String = "ALERT_WINDOW", // ALERT_WINDOW(悬浮窗权限) / ACCESSIBILITY(无障碍悬浮窗回退)

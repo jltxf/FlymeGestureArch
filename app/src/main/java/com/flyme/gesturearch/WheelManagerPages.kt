@@ -149,11 +149,12 @@ object WheelManagerPages {
         activity.showCustomPage(scroll)
     }
 
-    private fun outerLimit(activity: MainActivity): Int =
-        ArcLayout.outerRingCapacities(
-            SettingsStore.get(), OverlayController.screenSize(activity).first,
-            activity.resources.displayMetrics.density
+    private fun outerLimit(activity: MainActivity): Int {
+        val (sw, sh) = OverlayController.screenSize(activity)
+        return ArcLayout.outerRingCapacities(
+            SettingsStore.get(), sw, sh, activity.resources.displayMetrics.density
         ).sum()
+    }
 
     /** ＋号入口：直接进入「添加图标」界面（动作设置 → 选择要触发的事件） */
     private fun openAddIcon(activity: MainActivity) {

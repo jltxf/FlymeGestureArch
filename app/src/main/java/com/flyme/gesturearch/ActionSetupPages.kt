@@ -102,8 +102,9 @@ object ActionSetupPages {
         }
         val settings = SettingsStore.get()
         val list = settings.buttonsFor(side, zone)
+        val (sw, sh) = OverlayController.screenSize(activity)
         val caps = ArcLayout.outerRingCapacities(
-            settings, OverlayController.screenSize(activity).first, activity.resources.displayMetrics.density
+            settings, sw, sh, activity.resources.displayMetrics.density
         )
         val limit = if (zone == ArcZone.INNER) settings.innerMaxCount else caps.sum()
         box.addView(hint(activity,

@@ -17,6 +17,7 @@ object SettingsStore {
     private const val KEY_PLUS_MIGRATED = "plus_mode_v3"
     private const val KEY_UNIFIED_MIGRATED = "unified_icons_v4"
     private const val KEY_DUAL_ARC_MIGRATED = "dual_arc_v5"
+    private const val KEY_ICON_SIZE_MIGRATED = "icon_size_v6"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -80,6 +81,15 @@ object SettingsStore {
             prefs.edit().putBoolean(KEY_DUAL_ARC_MIGRATED, true).apply()
             save(cached)
             EventHub.log("设置", "INFO", "双弧布局已改为系统图标上下两侧分层（间距 1 个按钮格）")
+        }
+        // V6：辅助图标默认尺寸过大（56dp/168px），与原生六键图标不一致且会挤出安全区
+        if (!prefs.getBoolean(KEY_ICON_SIZE_MIGRATED, false)) {
+            if (cached.buttonDiameterDp >= 50) cached.buttonDiameterDp = 40
+            if (cached.iconPaddingDp >= 10) cached.iconPaddingDp = 6
+            prefs.edit().putBoolean(KEY_ICON_SIZE_MIGRATED, true).apply()
+            save(cached)
+            EventHub.log("设置", "INFO",
+                "辅助图标尺寸已对齐系统手势图标：${cached.buttonDiameterDp}dp（旧 56dp 过大易挤掉内弧图标）")
         }
     }
 

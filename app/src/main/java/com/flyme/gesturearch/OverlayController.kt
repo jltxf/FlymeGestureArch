@@ -201,6 +201,15 @@ object OverlayController {
         val slots = ArcLayout.computeDualArcSlots(
             settings, side, screenW, screenH, density, inner.size, outer.size, includePlus = !preview
         )
+        val shownInner = slots.count { it.zone == ArcZone.INNER && !it.isPlus }
+        val shownOuter = slots.count { it.zone == ArcZone.OUTER && !it.isPlus }
+        if (shownInner < inner.size || shownOuter < outer.size) {
+            EventHub.log("悬浮窗", "WARN",
+                "屏幕安全区不足：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size} 个可绘制，建议调小辅助图标直径")
+        } else {
+            EventHub.log("悬浮窗", "DEBUG",
+                "轮盘槽位（直径 ${settings.buttonDiameterDp}dp）：内弧 $shownInner/${inner.size}、外弧 $shownOuter/${outer.size}")
+        }
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer
             if (slot.isPlus) {
@@ -233,7 +242,7 @@ object OverlayController {
         }
         circle.addView(TextView(context).apply {
             text = "＋"
-            textSize = 26f
+            textSize = minOf(26f, diameter / density * 0.46f)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(160, 70, 60))
         }, FrameLayout.LayoutParams(
@@ -342,7 +351,7 @@ object OverlayController {
         } else {
             val icon = TextView(context).apply {
                 text = action.icon.ifBlank { "✦" }
-                textSize = 18f
+                textSize = minOf(18f, diameter / density * 0.42f)
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
             }
