@@ -396,13 +396,11 @@ class MainActivity : Activity() {
         box.addView(info)
     }
 
-    private fun ensureAccessibilityForPreview(side: GestureSide) {
-        GestureCoordinator.previewSide(side)
-        handler.postDelayed({ refreshStatus() }, 200L)
-    }
-
     private fun buildConfigTab(box: LinearLayout) {
         val s = SettingsStore.get()
+        // 「轮盘 - 默认」页内容直接内嵌到轮盘组页
+        WheelManagerPages.appendHomeContent(this, box)
+
         val base = card(this, "主开关与轮盘组几何")
         val (sw, sh) = OverlayController.screenSize(this)
         val geo = ArcLayout.defaultGeometry(s, sw, sh)
@@ -508,56 +506,10 @@ class MainActivity : Activity() {
 
         val (capW, capH) = OverlayController.screenSize(this)
         val caps = ArcLayout.ringCapacities(s, capW, capH, resources.displayMetrics.density)
-        val zoneCard = card(this, "轮盘组管理")
+        val zoneCard = card(this, "轮盘组容量")
         zoneCard.addView(label(this,
             "三列容量：第 3 列 ${caps.firstOrNull() ?: 3} 个 · 第 2 列系统 7 个图标（第 4 个为同心圆对齐基点）· 第 1 列 ${caps.drop(1).joinToString(" + ")}（首环 7 个，铺满扩到 9、11…）；左右侧统一同一套图标。", 12f))
-        zoneCard.addView(label(this, "实际使用与轮盘预览都只显示已添加图标，不显示＋号；在「轮盘组管理」页点＋号进入「添加图标」界面。", 12f))
-        zoneCard.addView(row(this,
-            primaryButton(this, "轮盘组管理（轮盘 - 默认）") { WheelManagerPages.openHome(this) }
-        ))
-        zoneCard.addView(row(this,
-            primaryButton(this, "预览左侧轮盘") { ensureAccessibilityForPreview(GestureSide.LEFT) },
-            primaryButton(this, "预览右侧轮盘") { ensureAccessibilityForPreview(GestureSide.RIGHT) },
-            primaryButton(this, "收起预览") { OverlayController.dismiss() }
-        ))
-        for (zone in listOf(ArcZone.INNER, ArcZone.OUTER)) {
-            val list = s.buttonsFor(GestureSide.LEFT, zone)
-            // 竖向条目 + 固定宽度按钮，避免 Button 默认最小宽度把文字列挤成 0 宽
-            val entry = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(this@MainActivity, 16f), dp(this@MainActivity, 12f),
-                    dp(this@MainActivity, 16f), dp(this@MainActivity, 10f))
-                background = AppUi.rounded(this@MainActivity, AppUi.ITEM, AppUi.ITEM_RADIUS)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, 0, 0, dp(this@MainActivity, 10f)) }
-            }
-            val zoneLimit = if (zone == ArcZone.INNER) (caps.firstOrNull() ?: 3) else caps.drop(1).sum()
-            entry.addView(label(this, "轮盘组 · ${zone.display}（已添加 ${list.size} / 上限 $zoneLimit 个）", 14f, AppUi.TEXT))
-            val ops = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            fun op(text: String, onClick: () -> Unit) {
-                ops.addView(Button(this@MainActivity).apply {
-                    this.text = text
-                    textSize = 12f
-                    isAllCaps = false
-                    setTextColor(AppUi.ACCENT)
-                    background = AppUi.rounded(this@MainActivity, AppUi.FILL, AppUi.PILL_RADIUS)
-                    minWidth = 0; minimumWidth = 0
-                    minHeight = 0; minimumHeight = 0
-                    setPadding(0, 0, 0, 0)
-                    layoutParams = LinearLayout.LayoutParams(dp(this@MainActivity, 96f), dp(this@MainActivity, 36f)).apply {
-                        setMargins(0, dp(this@MainActivity, 8f), dp(this@MainActivity, 8f), 0)
-                    }
-                    setOnClickListener { onClick() }
-                })
-            }
-            op("管理") { ActionSetupPages.openZoneManager(this@MainActivity, GestureSide.LEFT, zone) }
-            op("＋添加") {
-                ActionSetupPages.openActionSetup(this@MainActivity, GestureSide.LEFT, zone, list.size, true)
-            }
-            entry.addView(ops)
-            zoneCard.addView(entry)
-        }
+        zoneCard.addView(label(this, "实际使用与轮盘预览都只显示已添加图标，不显示＋号；在上方「当前轮盘内容」点＋号进入「添加图标」界面。", 12f))
         zoneCard.addView(row(this,
             primaryButton(this, "清空全部图标") {
                 s.innerButtons.clear(); s.outerButtons.clear()

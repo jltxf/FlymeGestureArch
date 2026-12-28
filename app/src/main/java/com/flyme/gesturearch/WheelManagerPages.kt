@@ -131,8 +131,7 @@ object WheelManagerPages {
     /** 卡片式信息页，替代系统 AlertDialog */
     private fun infoPage(activity: MainActivity, title: String, message: String,
                          rows: List<Pair<String, () -> Unit>> = emptyList(), backToHome: Boolean = true) {
-        val (scroll, box) = page(activity, title,
-            if (backToHome) { { openHome(activity) } } else { { activity.closeCustomPage() } })
+        val (scroll, box) = page(activity, title) { activity.closeCustomPage() }
         box.addView(LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(CARD, AppUi.CARD_RADIUS, activity)
@@ -176,8 +175,11 @@ object WheelManagerPages {
         ActionSetupPages.openActionSetup(activity, GestureSide.LEFT, zone, list.size, true)
     }
 
-    fun openHome(activity: MainActivity) {
-        val (scroll, box) = page(activity, "轮盘 - 默认")
+    /**
+     * 轮盘 - 默认 页全部内容（直接嵌入主界面「轮盘组」页，不再作为独立二级页）。
+     * box 需为纵向 LinearLayout。
+     */
+    fun appendHomeContent(activity: MainActivity, box: LinearLayout) {
         val s = SettingsStore.get()
 
         box.addView(navCard(activity, "轮盘组",
@@ -305,15 +307,13 @@ object WheelManagerPages {
         })
         footer.addView(circle(activity, 72f, TEAL, "✓", Color.WHITE) {
             OverlayController.dismiss()
-            activity.closeCustomPage()
         })
         box.addView(footer)
-        activity.showCustomPage(scroll)
     }
 
     /** 编辑轮盘内容：先选一级/二级轮盘，再进入增删排序界面 */
     fun openContent(activity: MainActivity) {
-        val (scroll, box) = page(activity, "编辑轮盘内容") { openHome(activity) }
+        val (scroll, box) = page(activity, "编辑轮盘内容") { activity.closeCustomPage() }
         val s = SettingsStore.get()
         val limits = ringLimits(activity)
         box.addView(navCard(activity, "第 3 列（内侧环）",
@@ -330,7 +330,7 @@ object WheelManagerPages {
 
     private fun openPrimaryStyle(activity: MainActivity) {
         val s = SettingsStore.get()
-        val (scroll, box) = page(activity, "一级轮盘样式") { openHome(activity) }
+        val (scroll, box) = page(activity, "一级轮盘样式") { activity.closeCustomPage() }
         val styleCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(CARD, AppUi.CARD_RADIUS, activity)
@@ -360,7 +360,7 @@ object WheelManagerPages {
 
     private fun openSecondaryStyle(activity: MainActivity) {
         val s = SettingsStore.get()
-        val (scroll, box) = page(activity, "二级轮盘样式") { openHome(activity) }
+        val (scroll, box) = page(activity, "二级轮盘样式") { activity.closeCustomPage() }
         fun option(title: String, desc: String, onClick: () -> Unit) =
             box.addView(settingRow(activity, title, desc) {
                 onClick()
