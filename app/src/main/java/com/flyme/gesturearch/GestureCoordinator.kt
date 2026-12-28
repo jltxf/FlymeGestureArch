@@ -16,9 +16,14 @@ import kotlin.math.roundToInt
  *    -> 原生六键面板被系统手势（上滑进最近任务等）结束，同步收起增强按钮。
  *    这类 ACTION_DOWN 也会命中 SIDE，但不会发 ACTION_STOP_ONE_HANDED，所以不能只靠第 2 条恢复监听。
  *
- * 无障碍服务不再参与「手势是否出现/消失」的判定，仅作为悬浮窗绘制的可选回退通道。
+ * 无障碍服务仅作为补充：既可作为悬浮窗绘制的可选回退通道，也用于轮盘显示期间确认原生手势面板
+ * 是否仍然存在；面板退出（点击空白日志之外的情况）时同步收起轮盘。
  */
 object GestureCoordinator {
+    private const val PANEL_WATCH_INTERVAL_MS = 220L
+    private const val PANEL_WATCH_MAX_MS = 15_000L
+    private const val PANEL_WATCH_MISS_LIMIT = 2
+
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var side: GestureSide? = null
     @Volatile private var sideTimeMs = 0L
@@ -34,6 +39,12 @@ object GestureCoordinator {
     private var hideRunnable: Runnable? = null
     private var blankCloseRunnable: Runnable? = null
     private var sideRecoveryRunnable: Runnable? = null
+    // 轮盘显示期间监测原生手势面板是否仍在（面板退出时同步收起轮盘）
+    private var panelWatchGen = 0
+    private var panelSeen = false
+    private var panelMissCount = 0
+    private var panelChecking = false
+    private var panelWatchStartMs = 0L
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
 
@@ -58,6 +69,73 @@ object GestureCoordinator {
         sideRecoveryRunnable = null
     }
 
+    /** 停止原生面板存在性监测（轮盘收起、切换或停止监听时调用） */
+    private fun stopPanelWatch() {
+        panelWatchGen++
+        panelChecking = false
+        panelSeen = false
+        panelMissCount = 0
+    }
+
+    /**
+     * 轮盘显示后开始监测原生手势面板节点：面板被点击/取消/超时收起时，
+     * 无障碍窗口树里的系统图标节点会消失，此时同步收起轮盘。
+     * 依赖无障碍服务作为补充信号；无法读取节点时仍由「点击空白」日志兜底。
+     */
+    private fun startPanelWatch() {
+        stopPanelWatch()
+        if (!ArcCalibrator.hasAccessibilityService()) {
+            EventHub.log("手势", "DEBUG", "无障碍未连接，不监测原生面板退出（仍可用点击空白关闭）")
+            return
+        }
+        val gen = ++panelWatchGen
+        panelWatchStartMs = System.currentTimeMillis()
+        handler.postDelayed({ pollPanelWatch(gen) }, PANEL_WATCH_INTERVAL_MS)
+    }
+
+    private fun pollPanelWatch(gen: Int) {
+        if (gen != panelWatchGen || !OverlayController.isShowing) return
+        if (System.currentTimeMillis() - panelWatchStartMs > PANEL_WATCH_MAX_MS) {
+            EventHub.log("手势", "DEBUG", "原生面板监测结束（超过 ${PANEL_WATCH_MAX_MS}ms）")
+            stopPanelWatch()
+            return
+        }
+        if (panelChecking) {
+            handler.postDelayed({ pollPanelWatch(gen) }, 80L)
+            return
+        }
+        panelChecking = true
+        Thread {
+            val present = ArcCalibrator.hasSystemPanelNow()
+            handler.post {
+                if (gen != panelWatchGen || !OverlayController.isShowing) {
+                    panelChecking = false
+                    return@post
+                }
+                panelChecking = false
+                if (present == null) {
+                    EventHub.log("手势", "DEBUG", "读取原生面板节点失败，停止面板退出监测（仍可用点击空白关闭）")
+                    stopPanelWatch()
+                    return@post
+                }
+                if (present) {
+                    if (!panelSeen) EventHub.log("手势", "DEBUG", "原生手势面板节点存在，开始跟随其退出")
+                    panelSeen = true
+                    panelMissCount = 0
+                } else if (panelSeen) {
+                    panelMissCount++
+                    if (panelMissCount >= PANEL_WATCH_MISS_LIMIT) {
+                        onPanelGone("无障碍检测到原生手势面板消失")
+                        return@post
+                    }
+                }
+                val nextDelay = if (panelSeen && !present) 90L else PANEL_WATCH_INTERVAL_MS
+                handler.postDelayed({ pollPanelWatch(gen) }, nextDelay)
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+
     /** 无障碍服务连接/断开：仅用于登记悬浮窗绘制的回退通道 */
     fun registerService(service: AccessibilityService?) {
         OverlayController.registerFallbackService(service)
@@ -71,6 +149,7 @@ object GestureCoordinator {
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
+        stopPanelWatch()
         suppressFor(600L)
         clearSide()
         OverlayController.dismiss(immediate = true)
@@ -93,6 +172,7 @@ object GestureCoordinator {
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
+        stopPanelWatch()
         suppressFor(1_500L)
         clearSide()
         OverlayController.dismiss(immediate = true)
@@ -155,6 +235,7 @@ object GestureCoordinator {
         }
         cancelBlankClose()
         OverlayController.show(App.appContext, s, actions, null)
+        startPanelWatch()
         // 仅首次引导/手动校准待命中时读取原生按钮几何，不参与任何显隐判定
         ArcCalibrator.onPanelShown()
         shownAtMs = System.currentTimeMillis()
@@ -215,6 +296,7 @@ object GestureCoordinator {
             cancelArm()
             cancelSideRecovery()
             cancelHide()
+            stopPanelWatch()
             suppressFor(800L)
             clearSide()
             EventHub.log("手势", "INFO", "点击空白 -> 同步关闭增强按钮并关闭空白监听")
@@ -236,6 +318,7 @@ object GestureCoordinator {
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
+        stopPanelWatch()
         suppressFor(1_500L)
         clearSide()
         OverlayController.dismiss(immediate = true)
@@ -281,6 +364,7 @@ object GestureCoordinator {
             hideRunnable = null
             blankTouchArmed = false
             cancelArm()
+            stopPanelWatch()
             OverlayController.dismiss(immediate = true)
             EventHub.log("手势", "INFO", "$reason -> 关闭增强按钮")
         }.also { handler.postDelayed(it, delayMs) }
@@ -299,6 +383,7 @@ object GestureCoordinator {
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
+        stopPanelWatch()
         suppressFor(400L)
         clearSide()
         OverlayController.dismiss(immediate = true)

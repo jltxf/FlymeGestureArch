@@ -58,6 +58,29 @@ object ArcCalibrator {
         }
     }
 
+    fun hasAccessibilityService(): Boolean = currentService != null
+
+    /**
+     * 当前无障碍窗口树中是否仍有 Flyme 原生手势面板（至少 4 个同尺寸系统图标节点）。
+     * 用于轮盘显示期间跟随原生面板退出，不参与校准写回。
+     * 返回 null 表示无障碍服务未连接/无法读取，调用方不应据此判为“已消失”。
+     */
+    fun hasSystemPanelNow(): Boolean? {
+        val service = currentService ?: return null
+        return try {
+            val (sw, sh) = OverlayController.screenSize(App.appContext)
+            if (sw <= 0 || sh <= 0) return null
+            val density = App.appContext.resources.displayMetrics.density
+            val nodes = collectAccessibilityNodes(service)
+            // 只检查系统 UI/手势工具窗口里的节点，避免把前台应用里的同尺寸图标误判成原生面板
+            val sysUiNodes = nodes.filter { isSystemUiPackage(it.pkg) }
+            if (sysUiNodes.size < 4) return false
+            arcPointClusters(sysUiNodes, sw, sh, density).any { it.size >= 4 }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别 7 个系统图标 */
     fun start(onResult: ((Result) -> Unit)? = null) {
         mainHandler.post {
