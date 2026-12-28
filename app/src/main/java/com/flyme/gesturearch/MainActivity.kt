@@ -329,7 +329,7 @@ class MainActivity : Activity() {
             "① 启动 Shizuku（root 或无线调试）→ ② 授权并启动日志监听 → ③ 开启「显示在其他应用上层」权限 → ④ 从屏幕左下/右下角唤出魅族快捷手势。",
             12f))
         card.addView(label(this,
-            "手势是否出现完全由系统日志判定（同 Tasker 脚本），无需无障碍；无障碍服务仅作为绘制通道的可选回退。",
+            "手势是否出现由系统日志判定（同 Tasker 脚本）；无障碍服务用于补充面板退出检测、几何校准与绘制回退，可按需开启。",
             12f))
         val row1 = row(this,
             primaryButton(this, "授权 Shizuku / 获取日志权限") {
@@ -385,6 +385,33 @@ class MainActivity : Activity() {
         card.addView(row2)
         card.addView(row4)
         box.addView(card)
+
+        val a11yCard = card(this, "无障碍服务说明（可选）")
+        a11yCard.addView(label(this, "仅开启日志、不开启无障碍，可能遇到的问题：", 12.5f, AppUi.TEXT).apply {
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f))
+        })
+        a11yCard.addView(label(this,
+            "• 系统面板静默退出时轮盘滞留：点击空白与“上滑进最近任务”会留下日志，但上滑取消面板、返回键关闭、面板超时自行收起等情况不会产生对应日志，轮盘要等到下一次触摸屏幕才被当作点击空白关闭。\n" +
+            "• 点击 Flyme 原生六键后轮盘可能不收起：原生按钮点击由系统面板直接消费，部分情况不会留下可匹配的关闭日志。\n" +
+            "• 无法自动校准与按实测重绘：系统图标节点的位置只能通过无障碍读取，未开启时只能使用内置默认几何（按 1368×3192 实测），不同分辨率或系统版本可能有偏差。\n" +
+            "• 无法使用绘制回退：若“显示在其他应用上层”权限不可用，不能改用无障碍悬浮窗绘制，轮盘不会出现。",
+            12f))
+        a11yCard.addView(label(this, "开启无障碍可以修复 / 补充：", 12.5f, AppUi.TEXT).apply {
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(this@MainActivity, 10f), 0, dp(this@MainActivity, 2f))
+        })
+        a11yCard.addView(label(this,
+            "• 面板退出跟随：轮盘显示期间每 220ms 检查原生面板图标节点，面板以任何方式消失（上滑取消、超时、返回等）都同步收起轮盘，不再依赖特定日志。\n" +
+            "• 原生按钮点击兜底：收到 Flyme 原生快捷按钮的点击事件时立即收起轮盘。\n" +
+            "• 自动校准与实时重绘：读取系统图标节点拟合圆心、半径与角度，每次唤出按实测位置对齐，适配横竖屏与不同分辨率。\n" +
+            "• 绘制回退通道：悬浮窗权限不可用时改用无障碍悬浮窗（TYPE_ACCESSIBILITY_OVERLAY）绘制。\n" +
+            "• 诊断补充：记录前台应用包名等日志信息。",
+            12f))
+        a11yCard.addView(label(this,
+            "手势是否出现仍由 Shizuku 日志判定（同 Tasker 脚本），无障碍不参与显示判定；不开启也能正常显示轮盘和点击按钮。",
+            12f).apply { setPadding(0, dp(this@MainActivity, 8f), 0, 0) })
+        box.addView(a11yCard)
 
         val info = card(this, "实现对应关系（源自 Tasker 脚本）")
         info.addView(label(this,
