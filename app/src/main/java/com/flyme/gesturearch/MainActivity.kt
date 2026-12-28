@@ -389,6 +389,7 @@ class MainActivity : Activity() {
 
         val credit = card(this, "开源与致谢")
         val creditText = label(this,
+            "• 感谢酷安 @万花使者 提供最初的 Tasker 手势脚本；本项目的手势判定规则基于该脚本移植与扩展。\n" +
             "• 界面风格与交互流程（卡片式设置页、动作选择页、选择应用页、轮盘组管理等）参考自 LumiaGG/GestureEVO：\n" +
             "  https://github.com/LumiaGG/GestureEVO\n" +
             "  该项目采用 GNU GPL-3.0-only 许可（Copyright © 2026 GestureEVO contributors）。\n" +

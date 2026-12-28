@@ -41,6 +41,8 @@ General Public License for more details.
 
 ## 引用与致谢
 
+感谢 **酷安 @万花使者** 提供最初的 Tasker 手势脚本：本项目的纯日志手势判定流程（`SIDE` / `STOP` / `BLANK` / `PANEL_GONE` 规则）即基于该脚本移植并扩展。
+
 本项目的**界面视觉风格与交互流程**（淡粉大圆角卡片式页面、胶囊按钮、动作选择页、选择应用页、轮盘组管理等）参考自：
 
 - **GestureEVO** — <https://github.com/LumiaGG/GestureEVO>
@@ -60,4 +62,4 @@ General Public License for more details.
 ## 说明
 
 - 本项目仅用于个人学习与设备自动化研究；使用 Shizuku 等提权能力产生的一切后果由使用者自行承担。
-- 本项目核心手势判定逻辑移植自个人 Tasker 脚本；若涉及系统专有接口，请遵守所在地法律法规。
+- 本项目核心手势判定逻辑移植自酷安 @万花使者 提供的 Tasker 脚本；若涉及系统专有接口，请遵守所在地法律法规。
