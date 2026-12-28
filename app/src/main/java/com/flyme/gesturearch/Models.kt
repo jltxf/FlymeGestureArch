@@ -66,10 +66,11 @@ data class QuickAction(
     var iconPackage: String = "",            // 使用应用图标时填写包名，优先于 icon emoji
     var smallWindow: Boolean = false,        // 打开应用时以 Flyme 小窗显示
     var longPressType: ActionType = ActionType.NONE, // 高级配置：长按事件
-    var longPressValue: String = ""
+    var longPressValue: String = "",
+    var iconRes: String = ""                 // 内置动作图标（ActionIcons 中的 name），优先于 icon 文字/Emoji
 ) {
     fun copyAction(): QuickAction = QuickAction(
-        label, icon, type, value, enabled, iconPackage, smallWindow, longPressType, longPressValue
+        label, icon, type, value, enabled, iconPackage, smallWindow, longPressType, longPressValue, iconRes
     )
 }
 
@@ -151,8 +152,8 @@ data class AppSettings(
         fun exampleButtons(): MutableList<QuickAction> = mutableListOf(
             QuickAction("微信", "💬", ActionType.OPEN_APP, "com.tencent.mm", iconPackage = "com.tencent.mm"),
             QuickAction("QQ", "🐧", ActionType.OPEN_APP, "com.tencent.mobileqq", iconPackage = "com.tencent.mobileqq"),
-            QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4"),
-            QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3")
+            QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4", iconRes = "back"),
+            QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3", iconRes = "home")
         )
     }
 }

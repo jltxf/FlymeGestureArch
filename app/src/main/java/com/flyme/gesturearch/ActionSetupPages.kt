@@ -39,12 +39,6 @@ object ActionSetupPages {
     private val TEXT = AppUi.TEXT
     private val SUB = AppUi.SUB
 
-    private val EMOJIS = listOf(
-        "💬", "🐧", "💳", "📷", "🔍", "⬅", "🏠", "▦", "⚙", "📋", "📌",
-        "🎵", "🛒", "📰", "🎮", "🔋", "🧮", "📞", "✉", "🌐", "🗒", "✦",
-        "🔒", "🧭", "☀", "🌙", "⏰", "🎯", "🚀", "📺", "🧰", "❤"
-    )
-
     private fun dp(ctx: android.content.Context, v: Float): Int =
         (ctx.resources.displayMetrics.density * v).roundToInt()
 
@@ -236,7 +230,8 @@ object ActionSetupPages {
                 ).apply { setMargins(0, 0, 0, dp(activity, 10f)) }
             }
             item.addView(TextView(activity).apply {
-                text = "${idx + 1}. ${action.icon}  ${action.label}"
+                text = if (action.iconRes.isNotBlank() && action.iconPackage.isBlank())
+                    "${idx + 1}.  ${action.label}" else "${idx + 1}. ${action.icon}  ${action.label}"
                 textSize = 16f
                 setTextColor(if (action.enabled) TEXT else SUB)
                 isSingleLine = true
@@ -353,27 +348,32 @@ object ActionSetupPages {
         box.addView(hint(activity, "轮盘组（左右同套） · ${zone.display} · ${if (create) "新增图标" else "编辑第 ${index + 1} 个图标"}"))
         fun rebuild() { openActionSetup(activity, side, zone, index, create, draft, onReturn) }
 
-        // 更换动作图标：选中应用后这里直接显示真实 APP 图标（对齐 GestureEVO 的 RoundImageTextView）
+        // 更换动作图标：应用图标 / 内置线性图标 / 文字图标 三种来源
         val iconCard = tile(activity, "更换动作图标")
         val iconSize = dp(activity, 76f)
         val iconPreview = android.widget.FrameLayout(activity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(AppUi.FIELD)
-                setStroke(dp(activity, 1f), AppUi.BORDER)
-            }
+            background = AppUi.rounded(activity, ActionIcons.TILE_BG, 18f, 1f, AppUi.BORDER)
             layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
                 gravity = android.view.Gravity.CENTER_HORIZONTAL
             }
             val appIcon = if (draft.iconPackage.isNotBlank()) runCatching {
                 activity.packageManager.getApplicationIcon(draft.iconPackage)
             }.getOrNull() else null
-            addView(if (appIcon != null) ImageView(activity).apply {
-                setImageDrawable(appIcon)
-                setPadding(dp(activity, 12f), dp(activity, 12f), dp(activity, 12f), dp(activity, 12f))
-            } else TextView(activity).apply {
-                text = draft.icon.ifBlank { "✦" }; textSize = 34f; setTextColor(ACCENT)
-                gravity = android.view.Gravity.CENTER
+            val lineIcon = if (appIcon == null && draft.iconRes.isNotBlank())
+                ActionIcons.drawable(activity, draft.iconRes, ActionIcons.INK) else null
+            addView(when {
+                appIcon != null -> ImageView(activity).apply {
+                    setImageDrawable(appIcon)
+                    setPadding(dp(activity, 12f), dp(activity, 12f), dp(activity, 12f), dp(activity, 12f))
+                }
+                lineIcon != null -> ImageView(activity).apply {
+                    setImageDrawable(lineIcon)
+                    setPadding(dp(activity, 18f), dp(activity, 18f), dp(activity, 18f), dp(activity, 18f))
+                }
+                else -> TextView(activity).apply {
+                    text = draft.icon.ifBlank { "✦" }; textSize = 34f; setTextColor(ACCENT)
+                    gravity = android.view.Gravity.CENTER
+                }
             }, android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.Gravity.CENTER
@@ -631,46 +631,148 @@ object ActionSetupPages {
         draft.label = label
         draft.icon = "📱"
         draft.iconPackage = pkg
+        draft.iconRes = ""
     }
 
-    /** 图三「更换动作图标」：应用图标 / 文字图标 / Emoji */
+    /** 「更换动作图标」：与 Flyme 内置动作同风格的内置线性图标网格，同时保留应用图标 / 文字图标入口 */
     private fun pickIcon(activity: MainActivity, draft: QuickAction, onPicked: () -> Unit) {
-        val items = arrayOf("使用应用图标", "使用文字图标") + EMOJIS.toTypedArray()
-        AlertDialog.Builder(activity).setTitle("更换动作图标").setItems(items) { _, which ->
-            when {
-                which == 0 -> openAppPicker(activity, { pkg, label ->
-                    draft.iconPackage = pkg
-                    draft.icon = "📱"
-                    draft.label = label
-                    onPicked()
-                }, onPicked)
-                which == 1 -> {
-                    val input = EditText(activity).apply {
-                        hint = "输入要显示在图标上的文字"
-                        setText(draft.icon)
-                        textSize = 16f
-                        setTextColor(TEXT)
-                    }
-                    val wrap = LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(activity, 20f), dp(activity, 12f), dp(activity, 20f), dp(activity, 8f))
-                        addView(input)
-                    }
-                    AlertDialog.Builder(activity).setTitle("文字图标").setView(wrap)
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("确定") { _, _ ->
-                            draft.iconPackage = ""
-                            draft.icon = input.text.toString().trim().take(2).ifBlank { "✦" }
-                            onPicked()
-                        }.show()
-                }
-                else -> {
+        val (scroll, box) = page(activity, "更换动作图标")
+        // 顶部返回箭头回到动作设置页（不改动当前图标）
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { onPicked() }
+
+        fun showTextIconDialog() {
+            val input = EditText(activity).apply {
+                hint = "输入要显示在图标上的文字"
+                setText(draft.icon)
+                textSize = 16f
+                setTextColor(TEXT)
+                setSingleLine(true)
+            }
+            val wrap = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(activity, 20f), dp(activity, 12f), dp(activity, 20f), dp(activity, 8f))
+                addView(input)
+            }
+            AlertDialog.Builder(activity).setTitle("文字图标").setView(wrap)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定") { _, _ ->
                     draft.iconPackage = ""
-                    draft.icon = EMOJIS[which - 2]
+                    draft.iconRes = ""
+                    draft.icon = input.text.toString().trim().take(2).ifBlank { "✦" }
+                    onPicked()
+                }.show()
+        }
+
+        val topRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(activity, 4f))
+        }
+        fun topButton(text: String, onClick: () -> Unit) =
+            AppUi.pillButton(activity, text, heightDp = 42f, textSize = 13f, onClick = onClick).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(activity, 4f), 0, dp(activity, 4f), 0)
+                }
+            }
+        topRow.addView(topButton("使用应用图标") {
+            openAppPicker(activity, { pkg, label ->
+                draft.iconPackage = pkg
+                draft.iconRes = ""
+                draft.icon = "📱"
+                draft.label = label
+                onPicked()
+            }, onPicked)
+        })
+        topRow.addView(topButton("使用文字图标") { showTextIconDialog() })
+        box.addView(topRow)
+
+        val search = EditText(activity).apply {
+            hint = "搜索图标…"
+            textSize = 15f; setTextColor(TEXT); setHintTextColor(SUB)
+            setSingleLine(true)
+            setPadding(dp(activity, 16f), dp(activity, 12f), dp(activity, 16f), dp(activity, 12f))
+            background = AppUi.rounded(activity, AppUi.FIELD, 12f, 1f, AppUi.STROKE)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, dp(activity, 10f), 0, dp(activity, 4f)) }
+        }
+        box.addView(search)
+
+        val listContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(listContainer)
+
+        fun cell(entry: ActionIcons.Entry): View {
+            val selected = draft.iconRes == entry.name && draft.iconPackage.isBlank()
+            val cellView = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(activity, 5f), 0, dp(activity, 5f), dp(activity, 12f))
+                }
+                setOnClickListener {
+                    draft.iconPackage = ""
+                    draft.iconRes = entry.name
                     onPicked()
                 }
             }
-        }.setNegativeButton("取消", null).show()
+            val tile = android.widget.FrameLayout(activity).apply {
+                background = if (selected) AppUi.rippleRounded(activity, AppUi.FILL, 16f, 2f, ACCENT)
+                else AppUi.rippleRounded(activity, ActionIcons.TILE_BG, 16f, 0f, ActionIcons.TILE_BG)
+                layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 56f))
+                addView(ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    contentDescription = entry.label
+                    ActionIcons.apply(this, entry.name, ActionIcons.INK)
+                }, android.widget.FrameLayout.LayoutParams(dp(activity, 32f), dp(activity, 32f), Gravity.CENTER))
+            }
+            cellView.addView(tile)
+            cellView.addView(TextView(activity).apply {
+                text = entry.label
+                textSize = 11f
+                setTextColor(if (selected) ACCENT else TEXT)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setPadding(0, dp(activity, 5f), 0, 0)
+            })
+            return cellView
+        }
+
+        fun render(query: String) {
+            listContainer.removeAllViews()
+            val q = query.trim().lowercase()
+            for (category in ActionIcons.categories) {
+                val items = ActionIcons.entries.filter {
+                    it.category == category && (q.isBlank() || it.label.lowercase().contains(q))
+                }
+                if (items.isEmpty()) continue
+                listContainer.addView(TextView(activity).apply {
+                    text = category
+                    textSize = 16f
+                    setTextColor(TEXT)
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    setPadding(dp(activity, 4f), dp(activity, 8f), 0, dp(activity, 10f))
+                })
+                val rows = (items.size + 3) / 4
+                for (r in 0 until rows) {
+                    val rowView = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (c in 0 until 4) {
+                        val idx = r * 4 + c
+                        if (idx < items.size) rowView.addView(cell(items[idx]))
+                        else rowView.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
+                    }
+                    listContainer.addView(rowView)
+                }
+            }
+            if (listContainer.childCount == 0) listContainer.addView(hint(activity, "没有匹配的图标"))
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                render(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        render("")
+        activity.showCustomPage(scroll)
     }
 
     private class AppRowHolder(

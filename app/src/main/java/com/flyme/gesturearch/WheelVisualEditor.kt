@@ -361,6 +361,8 @@ object WheelVisualEditor {
                 val cy = sy(slot.center.y)
                 canvas.drawCircle(cx, cy, r, circlePaint)
                 val appIcon = if (action.iconPackage.isNotBlank()) loadIcon(action.iconPackage) else null
+                val lineIcon = if (appIcon == null && action.iconRes.isNotBlank())
+                    ActionIcons.drawable(context, action.iconRes, android.graphics.Color.WHITE) else null
                 if (appIcon != null) {
                     val pad = r * 0.16f
                     appIcon.setBounds(
@@ -368,6 +370,13 @@ object WheelVisualEditor {
                         (cx + r - pad).roundToInt(), (cy + r - pad).roundToInt()
                     )
                     appIcon.draw(canvas)
+                } else if (lineIcon != null) {
+                    val ir = r * 0.62f
+                    lineIcon.setBounds(
+                        (cx - ir).roundToInt(), (cy - ir).roundToInt(),
+                        (cx + ir).roundToInt(), (cy + ir).roundToInt()
+                    )
+                    lineIcon.draw(canvas)
                 } else {
                     val glyph = action.icon.ifBlank { "✦" }
                     val baseY = cy - (emojiText.descent() + emojiText.ascent()) / 2f

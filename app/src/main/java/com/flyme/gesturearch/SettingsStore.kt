@@ -21,6 +21,7 @@ object SettingsStore {
     private const val KEY_COLUMNS_MIGRATED = "three_columns_v8"
     private const val KEY_FIRST_RING_SEVEN = "first_ring_seven_v9"
     private const val KEY_GEOMETRY_V10 = "geometry_v10"
+    private const val KEY_ICON_LINE_ART = "action_icons_v11"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
     private const val KEY_LOG_PRINT = "log_print_enabled_v1"
@@ -134,10 +135,10 @@ object SettingsStore {
                 cached.outerButtons.add(0, cached.innerButtons.removeAt(cached.innerButtons.size - 1))
             }
             val fill = listOf(
-                QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4"),
-                QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3"),
-                QuickAction("最近任务", "▤", ActionType.RECENT_APP),
-                QuickAction("截图", "✂", ActionType.SCREENSHOT)
+                QuickAction("返回", "⬅", ActionType.KEY_EVENT, "4", iconRes = "back"),
+                QuickAction("主页", "🏠", ActionType.KEY_EVENT, "3", iconRes = "home"),
+                QuickAction("最近任务", "▤", ActionType.RECENT_APP, iconRes = "recent"),
+                QuickAction("截图", "✂", ActionType.SCREENSHOT, iconRes = "screenshot")
             )
             var added = 0
             for (a in fill) {
@@ -151,6 +152,32 @@ object SettingsStore {
             val caps = ArcLayout.ringCapacities(cached, dm.widthPixels, dm.heightPixels, dm.density)
             EventHub.log("设置", "INFO",
                 "第 1 列首环已对齐系统 7 个图标：补 $added 个默认动作，各环容量 ${caps.drop(1).joinToString("+")}（共 ${cached.outerButtons.size} 个图标）")
+        }
+        // V11：动作图标由 emoji/字符替换为内置线性图标图片；旧按钮里能识别的默认 emoji 自动映射
+        if (!prefs.getBoolean(KEY_ICON_LINE_ART, false)) {
+            var migrated = 0
+            fun migrateIcons(list: MutableList<QuickAction>) {
+                list.forEach { a ->
+                    if (a.iconRes.isBlank() && a.iconPackage.isBlank()) {
+                        val mapped = ActionIcons.fromLegacyEmoji(a.icon)
+                        if (mapped.isNotBlank()) {
+                            a.iconRes = mapped
+                            migrated++
+                        }
+                    }
+                }
+            }
+            migrateIcons(cached.innerButtons)
+            migrateIcons(cached.outerButtons)
+            cached.appOverrides.values.forEach {
+                migrateIcons(it.buttons)
+                migrateIcons(it.legacyRightButtons)
+            }
+            prefs.edit().putBoolean(KEY_ICON_LINE_ART, true).apply()
+            if (migrated > 0) {
+                save(cached)
+                EventHub.log("设置", "INFO", "已把 $migrated 个默认动作图标替换为内置线性图标")
+            }
         }
     }
 

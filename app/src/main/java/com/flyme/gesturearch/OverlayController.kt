@@ -291,6 +291,13 @@ object OverlayController {
             circle.addView(ImageView(context).apply { setImageDrawable(appIcon) }, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER
             ).apply { setMargins(iconPadding / 2, iconPadding / 2, iconPadding / 2, iconPadding / 2) })
+        } else if (action.iconRes.isNotBlank() && ActionIcons.res(action.iconRes) != 0) {
+            val inner = (diameter * 0.62f).roundToInt()
+            circle.addView(ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = action.label
+                ActionIcons.apply(this, action.iconRes, Color.WHITE)
+            }, FrameLayout.LayoutParams(inner, inner, Gravity.CENTER))
         } else {
             val icon = TextView(context).apply {
                 text = action.icon.ifBlank { "✦" }
@@ -317,9 +324,11 @@ object OverlayController {
                 LinearLayout.LayoutParams.MATCH_PARENT, labelH
             ))
         }
+        var longPressFeedbackFired = false
         container.setOnTouchListener { _, ev ->
             when (ev.action) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    longPressFeedbackFired = false
                     buttonPressed = true
                     lastButtonDownMs = System.currentTimeMillis()
                 }
@@ -333,7 +342,7 @@ object OverlayController {
             false
         }
         container.setOnClickListener {
-            playTapFeedback(context, wm, windowType, center, diameter)
+            if (!longPressFeedbackFired) playTapFeedback(context, wm, windowType, center, diameter)
             GestureCoordinator.onActionClicked(action.label)
             val effective = if (action.smallWindow &&
                 (action.type == ActionType.OPEN_APP || action.type == ActionType.OPEN_APP_SMALL_WINDOW)) {
@@ -342,8 +351,9 @@ object OverlayController {
             ActionExecutor.execute(context, effective)
         }
         container.setOnLongClickListener {
-            if (action.longPressType == ActionType.NONE) return@setOnLongClickListener false
+            longPressFeedbackFired = true
             playTapFeedback(context, wm, windowType, center, diameter)
+            if (action.longPressType == ActionType.NONE) return@setOnLongClickListener false
             GestureCoordinator.onActionClicked(action.label)
             ActionExecutor.execute(context, QuickAction(
                 action.label, action.icon, action.longPressType, action.longPressValue, true
@@ -365,8 +375,8 @@ object OverlayController {
         runCatching {
             val density = context.resources.displayMetrics.density
             val startRadius = diameter * 0.5f - 1.5f * density
-            // 最终白圈直径约 68dp ≈ 1cm，从图标边缘轻轻扩散出去即可，不再放大到两倍图标
-            val endRadius = 34f * density
+            // 白圈最大直径 = 图标直径 + 约 1mm（半径各多出约 3.15dp）
+            val endRadius = diameter * 0.5f + 3.15f * density
             val size = (endRadius * 2f + 4f * density).roundToInt()
             val ripple = TapRippleView(context, startRadius.coerceAtLeast(0f), endRadius)
             val lp = WindowManager.LayoutParams(
@@ -414,7 +424,7 @@ object OverlayController {
         }.onFailure { /* 无马达或权限受限时静默忽略 */ }
     }
 
-    /** 点击后的白圈扩散视图：从图标边缘放大到约 1cm 直径，同时变细并淡出 */
+    /** 点击后的白圈扩散视图：从图标边缘放大到「图标 + 约 1mm」直径，同时变细并淡出 */
     private class TapRippleView(
         context: Context,
         private val startRadius: Float,
