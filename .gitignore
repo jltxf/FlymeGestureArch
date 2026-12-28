@@ -5,3 +5,7 @@ local.properties
 *.iml
 .idea/
 .DS_Store
+# 本地签名材料不入库
+keystore.properties
+*.keystore
+*.jks
