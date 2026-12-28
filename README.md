@@ -25,14 +25,14 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ## 许可
 
-本项目以 **GNU General Public License v3.0 only（GPL-3.0-only）** 发布，许可证全文见 [LICENSE](LICENSE)。
+本项目以 **GNU General Public License v3.0（GPL-3.0）** 发布，许可证全文见 [LICENSE](LICENSE)。
 
 ```
 Copyright (C) 2026 FlymeGestureArch contributors
 
 This program is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
-Free Software Foundation, version 3 of the License only (GPL-3.0-only).
+Free Software Foundation, version 3 of the License (GPL-3.0).
 
 This program is distributed in the hope that it will be useful, but
 WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -44,13 +44,13 @@ General Public License for more details.
 
 感谢 **酷安 @万花使者** 提供最初的 Tasker 手势脚本：本项目的纯日志手势判定流程（`SIDE` / `STOP` / `BLANK` / `PANEL_GONE` 规则）即基于该脚本移植并扩展。
 
-本项目的**界面视觉风格与交互流程**（淡粉大圆角卡片式页面、胶囊按钮、动作选择页、选择应用页、轮盘组管理等）参考自：
+**本项目参考了 GestureEVO 的界面设计、交互流程、代码设计与界面文案；GestureEVO 版权归其贡献者所有，采用 GPL-3.0-only 许可。**
 
-- **GestureEVO** — <https://github.com/LumiaGG/GestureEVO>
-- 许可：**GNU GPL-3.0-only**（Copyright © 2026 GestureEVO contributors）
-- 版权声明与第三方组件清单见其仓库内的 `LICENSE` 与 `NOTICE`。
+- GestureEVO — <https://github.com/LumiaGG/GestureEVO>
+- 版权与许可：Copyright © 2026 GestureEVO contributors，GNU GPL-3.0-only（<https://github.com/LumiaGG/GestureEVO/blob/main/LICENSE>）
+- 第三方组件清单：<https://github.com/LumiaGG/GestureEVO/blob/main/NOTICE>
 
-本应用为独立实现，不包含 GestureEVO 的源代码、布局文件或图片资源；对其的参考仅限于界面布局思路、交互流程与配色风格的借鉴。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目据此同样以 GNU GPL-3.0 发布并公开完整对应源代码，保留 GestureEVO 的版权与许可声明、标注修改。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 第三方依赖
 

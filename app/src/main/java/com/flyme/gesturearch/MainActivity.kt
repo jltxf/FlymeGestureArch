@@ -470,17 +470,16 @@ class MainActivity : Activity() {
         val credit = card(this, "致谢与引用")
         val creditText = label(this,
             "• 感谢酷安 @万花使者 提供最初的 Tasker 手势脚本；本项目的纯日志手势判定规则（SIDE / STOP / BLANK / PANEL_GONE）基于该脚本移植与扩展。\n" +
-            "• 界面风格与交互流程（卡片式设置页、动作选择页、选择应用页、轮盘组管理等）参考自 LumiaGG/GestureEVO：\n" +
+            "• 本项目参考了 GestureEVO 的界面设计、交互流程、代码设计与界面文案；GestureEVO 版权归其贡献者所有，采用 GPL-3.0-only 许可（Copyright © 2026 GestureEVO contributors）：\n" +
             "  https://github.com/LumiaGG/GestureEVO\n" +
-            "  该项目采用 GNU GPL-3.0-only 许可（Copyright © 2026 GestureEVO contributors）。\n" +
-            "• 本应用为独立实现，未包含 GestureEVO 的源代码、布局或图片资源；上述参考仅用于学习其界面与交互设计。", 12f)
+            "• 本项目据此同样以 GNU GPL-3.0 发布，保留其版权与许可声明、公开完整对应源代码并标注修改。", 12f)
         linkify(creditText)
         credit.addView(creditText)
         box.addView(credit)
 
         val license = card(this, "开源许可与项目")
         val licenseText = label(this,
-            "• 本项目以 GNU General Public License v3.0 only（GPL-3.0-only）发布，许可证全文见仓库内 LICENSE 文件。\n" +
+            "• 本项目以 GNU General Public License v3.0（GPL-3.0）发布，许可证全文见仓库内 LICENSE 文件。\n" +
             "• 项目仓库：https://github.com/jltxf/FlymeGestureArch\n" +
             "• 许可证全文：https://github.com/jltxf/FlymeGestureArch/blob/main/LICENSE\n" +
             "• 第三方组件：AndroidX Core KTX、Shizuku API / Provider / AIDL、Gson，均遵循 Apache-2.0 许可。", 12f)
