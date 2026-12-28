@@ -365,7 +365,8 @@ object OverlayController {
         runCatching {
             val density = context.resources.displayMetrics.density
             val startRadius = diameter * 0.5f - 1.5f * density
-            val endRadius = diameter * 1.08f
+            // 最终白圈直径约 68dp ≈ 1cm，从图标边缘轻轻扩散出去即可，不再放大到两倍图标
+            val endRadius = 34f * density
             val size = (endRadius * 2f + 4f * density).roundToInt()
             val ripple = TapRippleView(context, startRadius.coerceAtLeast(0f), endRadius)
             val lp = WindowManager.LayoutParams(
@@ -413,7 +414,7 @@ object OverlayController {
         }.onFailure { /* 无马达或权限受限时静默忽略 */ }
     }
 
-    /** 点击后的白圈扩散视图：从图标边缘放大到约 2 倍直径，同时变细并淡出 */
+    /** 点击后的白圈扩散视图：从图标边缘放大到约 1cm 直径，同时变细并淡出 */
     private class TapRippleView(
         context: Context,
         private val startRadius: Float,
