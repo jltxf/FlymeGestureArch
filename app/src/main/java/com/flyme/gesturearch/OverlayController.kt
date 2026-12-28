@@ -1,20 +1,29 @@
 package com.flyme.gesturearch
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -131,7 +140,7 @@ object OverlayController {
         // 先构建并添加全部窗口（先保持 INVISIBLE），全部成功后再统一显示，避免逐个窗口出现造成闪动
         val pending = ArrayList<OverlayWindow>()
         for (item in items) {
-            val btn = buildButtonView(hostContext, item.action, diameter, labelH, settings)
+            val btn = buildButtonView(hostContext, wm, windowType, item.center, item.action, diameter, labelH, settings)
             btn.visibility = View.INVISIBLE
             val lp = WindowManager.LayoutParams(
                 winW, winH, windowType,
@@ -251,6 +260,9 @@ object OverlayController {
 
     private fun buildButtonView(
         context: Context,
+        wm: WindowManager,
+        windowType: Int,
+        center: PointF,
         action: QuickAction,
         diameter: Int,
         labelH: Int,
@@ -321,6 +333,7 @@ object OverlayController {
             false
         }
         container.setOnClickListener {
+            playTapFeedback(context, wm, windowType, center, diameter)
             GestureCoordinator.onActionClicked(action.label)
             val effective = if (action.smallWindow &&
                 (action.type == ActionType.OPEN_APP || action.type == ActionType.OPEN_APP_SMALL_WINDOW)) {
@@ -330,6 +343,7 @@ object OverlayController {
         }
         container.setOnLongClickListener {
             if (action.longPressType == ActionType.NONE) return@setOnLongClickListener false
+            playTapFeedback(context, wm, windowType, center, diameter)
             GestureCoordinator.onActionClicked(action.label)
             ActionExecutor.execute(context, QuickAction(
                 action.label, action.icon, action.longPressType, action.longPressValue, true
@@ -337,6 +351,106 @@ object OverlayController {
             true
         }
         return container
+    }
+
+    /** 点击图标反馈：白圈从图标边缘放大淡出 + 短促震动；独立非触摸窗口，按钮收起后动画继续播完 */
+    private fun playTapFeedback(
+        context: Context,
+        wm: WindowManager,
+        windowType: Int,
+        center: PointF,
+        diameter: Int
+    ) {
+        vibrateTap(context)
+        runCatching {
+            val density = context.resources.displayMetrics.density
+            val startRadius = diameter * 0.5f - 1.5f * density
+            val endRadius = diameter * 1.08f
+            val size = (endRadius * 2f + 4f * density).roundToInt()
+            val ripple = TapRippleView(context, startRadius.coerceAtLeast(0f), endRadius)
+            val lp = WindowManager.LayoutParams(
+                size, size, windowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (center.x - size / 2f).roundToInt()
+                y = (center.y - size / 2f).roundToInt()
+            }
+            wm.addView(ripple, lp)
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 280L
+                interpolator = DecelerateInterpolator(1.4f)
+                addUpdateListener { ripple.progress = it.animatedValue as Float }
+                addListener(object : AnimatorListenerAdapter() {
+                    private var removed = false
+                    private fun removeOnce() {
+                        if (removed) return
+                        removed = true
+                        mainHandler.post { runCatching { wm.removeViewImmediate(ripple) } }
+                    }
+                    override fun onAnimationEnd(animation: Animator) = removeOnce()
+                    override fun onAnimationCancel(animation: Animator) = removeOnce()
+                })
+            }
+            anim.start()
+        }.onFailure { EventHub.log("悬浮窗", "DEBUG", "点击反馈动画失败：${it.message}") }
+    }
+
+    private fun vibrateTap(context: Context) {
+        runCatching {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) return
+            vibrator.vibrate(VibrationEffect.createOneShot(20L, 150))
+        }.onFailure { /* 无马达或权限受限时静默忽略 */ }
+    }
+
+    /** 点击后的白圈扩散视图：从图标边缘放大到约 2 倍直径，同时变细并淡出 */
+    private class TapRippleView(
+        context: Context,
+        private val startRadius: Float,
+        private val endRadius: Float
+    ) : View(context) {
+        private val density = context.resources.displayMetrics.density
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.WHITE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.WHITE
+        }
+
+        var progress: Float = 0f
+            set(value) {
+                field = value.coerceIn(0f, 1f)
+                invalidate()
+            }
+
+        override fun onDraw(canvas: Canvas) {
+            val t = progress
+            if (t <= 0f || t >= 1f) return
+            val eased = 1f - (1f - t) * (1f - t)
+            val radius = startRadius + (endRadius - startRadius) * eased
+            val cx = width / 2f
+            val cy = height / 2f
+            // 贴着图标边缘的柔和白光，随扩散快速消失
+            glowPaint.alpha = ((1f - t) * 110f).toInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, radius * 0.92f, glowPaint)
+            // 主白圈：由粗变细并向外淡出
+            ringPaint.alpha = ((1f - t) * 235f).toInt().coerceIn(0, 255)
+            ringPaint.strokeWidth = (2.8f - 1.6f * t) * density
+            canvas.drawCircle(cx, cy, radius, ringPaint)
+        }
     }
 
     fun showPinnedNote(context: Context, text: String) {
