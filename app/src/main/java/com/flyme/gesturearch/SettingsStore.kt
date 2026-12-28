@@ -124,7 +124,7 @@ object SettingsStore {
             prefs.edit().putBoolean(KEY_GEOMETRY_V10, true).apply()
             save(cached)
             EventHub.log("设置", "INFO",
-                "几何基准已更新为系统实测规格（圆心=屏幕左下角、半径 0.62W、角度 -81°~-9° 每 12° 一个），" +
+                "几何基准已更新为系统实测规格（圆心=屏幕左下角、半径 0.62×短边、角度 -81°~-9° 每 12° 一个，横竖屏通用），" +
                     "唤出系统手势时会自动读取节点继续对齐")
         }
         // V9：旧版按 50dp 图标格算容量，真机 density=4 时首环只放得下 5 个。

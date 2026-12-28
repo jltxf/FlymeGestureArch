@@ -162,9 +162,11 @@ object ArcCalibrator {
             abs(geo.radius - old.radius) > 4f ||
             abs(geo.startAngle - old.startAngle) > 0.6f ||
             abs(geo.endAngle - old.endAngle) > 0.6f
-        s.arcCenterXRatio = geo.cx / screenW
+        // 圆心 X / 半径按短边归一化：竖屏短边=宽、横屏短边=高，校准结果横竖屏可复用
+        val base = ArcLayout.baseSize(screenW, screenH)
+        s.arcCenterXRatio = geo.cx / base
         s.arcCenterYRatio = geo.cy / screenH
-        s.arcRadiusRatio = geo.radius / screenW
+        s.arcRadiusRatio = geo.radius / base
         s.arcStartAngle = geo.startAngle
         s.arcEndAngle = geo.endAngle
         s.arcOffsetDp = 0f

@@ -99,7 +99,6 @@ class LogcatMonitorService : Service() {
                 try {
                     val pfd = proc.getInputStream()
                     val reader = BufferedReader(InputStreamReader(ShizukuBridge.readPfd(pfd), StandardCharsets.UTF_8))
-                    val (screenW, _) = screenSize()
                     var totalLines = 0
                     var windowLines = 0
                     var lastRawLogMs = 0L
@@ -123,6 +122,8 @@ class LogcatMonitorService : Service() {
                             EventHub.log("logcat", "DEBUG", "启动保护窗内忽略 [$tag] ${message.take(160)}")
                         } else if (kind != null) {
                             EventHub.log("logcat", "MATCH", "[${kind.name}] [$tag] ${message.take(240)}")
+                            // 每次触发时读取当前方向下的屏幕宽度，横屏时左右侧判定阈值才正确
+                            val (screenW, _) = screenSize()
                             GestureCoordinator.onLogEntry(tag, message, settings, screenW)
                         } else if (isGestureRelated(tag, message) && now - lastRawLogMs >= 250L) {
                             lastRawLogMs = now

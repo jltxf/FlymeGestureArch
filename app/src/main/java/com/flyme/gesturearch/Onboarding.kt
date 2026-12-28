@@ -240,7 +240,7 @@ object Onboarding {
             OverlayController.screenSize(activity).first, OverlayController.screenSize(activity).second)
         geometryText?.text = buildString {
             append("圆心比例：(${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)})\n")
-            append("外弧基准半径：${geo.radius.roundToInt()}px（屏宽比例 ${s.arcRadiusRatio.toString().take(7)}）\n")
+            append("外弧基准半径：${geo.radius.roundToInt()}px（短边比例 ${s.arcRadiusRatio.toString().take(7)}）\n")
             append("角度：${geo.startAngle.roundToInt()}° ~ ${geo.endAngle.roundToInt()}°\n")
             append("状态：${if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）"}")
         }

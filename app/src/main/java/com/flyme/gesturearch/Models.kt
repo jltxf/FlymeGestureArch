@@ -88,9 +88,9 @@ data class AppSettings(
     var buttonCount: Int = 6,                 // 与 Flyme 6 个快捷按钮对应，可设 1~8
     var layoutMode: String = "ARC",           // ARC 拱形 / GRID 网格（参考 GestureEVO rectangleLayout）
     var gridColumns: Int = 4,                 // 参考 ActionConfig.rectangleColumns
-    // 默认几何：系统 7 图标弧 = 以左下/右下角为圆心、半径 0.62W、-81°~-9° 每 12° 一个
+    // 默认几何：系统 7 图标弧 = 以左下/右下角为圆心、半径 0.62×短边、-81°~-9° 每 12° 一个（横竖屏通用）
     // （1368x3192 真机实测拟合中位误差 < 1px；更换机型/版本时唤出手势会自动用节点实测覆盖）
-    var arcRadiusRatio: Float = 0.62f,        // 系统图标弧基准半径 / 屏宽
+    var arcRadiusRatio: Float = 0.62f,        // 系统图标弧基准半径 / 屏幕短边（竖屏=宽，横屏=高）
     var arcCenterXRatio: Float = 0.0f,        // 圆心 X（左侧坐标系）：屏幕左边缘
     var arcCenterYRatio: Float = 1.0f,        // 圆心 Y：屏幕底边
     var arcStartAngle: Float = -81.0f,        // 系统第 1 个图标角度

@@ -166,7 +166,8 @@ object GestureCoordinator {
             settings.buttonsFor(s, ArcZone.OUTER).count { it.enabled }, caps.drop(1).sum())
         val visibleCount = innerDrawn + outerDrawn
         EventHub.log("手势", "INFO",
-            "ACTION_STOP_ONE_HANDED -> 显示${s.display} 统一按钮组 ×$visibleCount（三列同心圆，以系统第 4 个图标为基点，无＋号）")
+            "ACTION_STOP_ONE_HANDED -> 显示${s.display} 统一按钮组 ×$visibleCount（三列同心圆，以系统第 4 个图标为基点，无＋号）" +
+                " · 屏幕 ${sw}x${sh}（${if (sw > sh) "横屏" else "竖屏"}）")
         // Tasker Task 83 末尾清除 %S_手势增强_左右值
         clearSide()
         // Tasker Task 18：等待 400ms 再启用「手势增强_点击空白处理」Profile

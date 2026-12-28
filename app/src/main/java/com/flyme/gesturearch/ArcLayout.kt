@@ -7,6 +7,7 @@ import kotlin.math.asin
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -41,6 +42,13 @@ object ArcLayout {
     /** 系统手势绘制的图标是 7 个，其中第 4 个正好在弧的中点，是所有同心环的对齐基点 */
     private const val SYSTEM_ICON_COUNT = 7
 
+    /**
+     * 几何基准边长：所有圆心 X、半径比例都以屏幕短边为基准。
+     * 竖屏时短边 = 屏幕宽度（原行为不变）；横屏时短边 = 屏幕高度，
+     * 因此横屏左右下角的手势弧与竖屏同尺寸，不会因宽度变长而把轮盘放大偏移到屏幕上方。
+     */
+    fun baseSize(screenW: Int, screenH: Int): Int = min(screenW, screenH)
+
     /** 第 3 列（内侧环）固定只放 3 个图标 */
     private const val INNER_COLUMN_SLOTS = 3
 
@@ -55,11 +63,12 @@ object ArcLayout {
      */
     /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内 */
     fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
+        val base = baseSize(screenW, screenH)
         val span = geo.endAngle - geo.startAngle
         val spanOk = span in 40f..125f
-        val centerOk = geo.cx in (-0.55f * screenW)..(0.30f * screenW) &&
+        val centerOk = geo.cx in (-0.55f * base)..(0.30f * base) &&
                 geo.cy in (0.60f * screenH)..(1.30f * screenH)
-        val radiusOk = geo.radius in (0.35f * screenW)..(1.00f * screenW)
+        val radiusOk = geo.radius in (0.35f * base)..(1.00f * base)
         return spanOk && centerOk && radiusOk
     }
 
@@ -69,7 +78,7 @@ object ArcLayout {
         return ArcGeometry(
             cx = 0f,
             cy = screenH.toFloat(),
-            radius = screenW * 0.62f,
+            radius = baseSize(screenW, screenH) * 0.62f,
             startAngle = -81f,
             endAngle = -9f
         )
@@ -310,9 +319,10 @@ object ArcLayout {
         }
         if (inliers.size < 4) return null to "剔除离群后点数不足(${inliers.size})"
         val (cx, cy, radius) = fit
-        if (cx !in (-0.55f * screenW)..(0.30f * screenW)) return null to "圆心X越界(${cx.roundToInt()})"
+        val base = baseSize(screenW, screenH)
+        if (cx !in (-0.55f * base)..(0.30f * base)) return null to "圆心X越界(${cx.roundToInt()})"
         if (cy !in (0.60f * screenH)..(1.30f * screenH)) return null to "圆心Y越界(${cy.roundToInt()})"
-        if (radius !in (0.35f * screenW)..(1.00f * screenW)) return null to "半径越界(${radius.roundToInt()})"
+        if (radius !in (0.35f * base)..(1.00f * base)) return null to "半径越界(${radius.roundToInt()})"
         val residualPx = inliers.maxOf { p ->
             abs(kotlin.math.hypot((p.x - cx).toDouble(), (p.y - cy).toDouble()) - radius).toFloat()
         }
@@ -393,13 +403,17 @@ object ArcLayout {
                 "容量(第3列+第1列各环)=${caps.joinToString("+")}"
     }
 
-    fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry = ArcGeometry(
-        cx = screenW * settings.arcCenterXRatio,
-        cy = screenH * settings.arcCenterYRatio,
-        radius = screenW * settings.arcRadiusRatio,
-        startAngle = settings.arcStartAngle,
-        endAngle = settings.arcEndAngle
-    )
+    fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
+        // 横屏时短边为屏幕高度：圆心 X 与半径按短边缩放，圆心 Y 仍按高度比例（=底部）
+        val base = baseSize(screenW, screenH)
+        return ArcGeometry(
+            cx = base * settings.arcCenterXRatio,
+            cy = screenH * settings.arcCenterYRatio,
+            radius = base * settings.arcRadiusRatio,
+            startAngle = settings.arcStartAngle,
+            endAngle = settings.arcEndAngle
+        )
+    }
 
     /** 根据无障碍检测到的 Flyme 按钮中心点重新拟合拱形（统一转换到左侧坐标系） */
     fun calibrate(settings: AppSettings, screenW: Int, screenH: Int,
@@ -527,9 +541,10 @@ object ArcLayout {
         }
         if (inliers.size < 4) return null
         val free = fitCircle(inliers)
+        val base = baseSize(screenW, screenH)
         val useFree = free != null &&
                 free.third in prior.radius * 0.55f..prior.radius * 1.5f &&
-                abs(free.first - prior.cx) <= screenW * 0.45f &&
+                abs(free.first - prior.cx) <= base * 0.45f &&
                 abs(free.second - prior.cy) <= screenH * 0.45f
         if (useFree && free != null) {
             val angles = inliers.map { Math.toDegrees(atan2Safe(it.y - free.second, it.x - free.first)).toFloat() }
@@ -594,7 +609,8 @@ object ArcLayout {
         if (inliers.size >= 4) pts = inliers
         val fit = fitCircle(pts) ?: return null
         val (cx, cy, radius) = fit
-        if (radius < screenW * 0.2f || radius > screenW * 1.6f) return null
+        val base = baseSize(screenW, screenH)
+        if (radius < base * 0.2f || radius > base * 1.6f) return null
         if (cy < screenH * 0.45f || cy > screenH * 1.8f) return null
         val angles = pts.map { Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat() }
         val a0 = angles.minOrNull() ?: return null
@@ -673,8 +689,9 @@ object ArcLayout {
     fun taskerReferencePoints(screenW: Int, screenH: Int, side: GestureSide): List<PointF> {
         val ref = listOf(53f to 1530f, 208f to 1580f, 347f to 1662f,
                          462f to 1775f, 545f to 1915f, 595f to 2070f)
+        val base = baseSize(screenW, screenH)
         return ref.map { (x, y) ->
-            val px = x / 1080f * screenW
+            val px = x / 1080f * base
             PointF(if (side == GestureSide.RIGHT) screenW - px else px, y / 2340f * screenH)
         }
     }
