@@ -205,42 +205,18 @@ object GestureCoordinator {
             EventHub.log("手势", "DEBUG", "正在点击增强按钮，忽略空白触摸关闭")
             return
         }
-        scheduleBlankClose("点击空白")
-    }
-
-    /**
-     * 悬浮窗按钮的 ACTION_OUTSIDE 兜底：触摸落在按钮窗口外的空白页面。
-     * 不依赖系统面板的 BLANK 日志，系统原生图标没画出来（误触／面板已消失）时也能点空白关闭轮盘。
-     */
-    fun onOverlayOutsideTouch() {
-        val settings = SettingsStore.get()
-        if (!blankTouchArmed || !settings.closeOnBlankTouch || !OverlayController.isShowing) return
-        if (OverlayController.buttonPressed ||
-            System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
-        ) {
-            EventHub.log("手势", "DEBUG", "正在点击增强按钮，忽略窗口外空白触摸关闭")
-            return
-        }
-        scheduleBlankClose("窗口外空白点击")
-    }
-
-    private fun scheduleBlankClose(reason: String) {
         cancelBlankClose()
         blankCloseRunnable = Runnable {
             blankCloseRunnable = null
             if (!blankTouchArmed || !OverlayController.isShowing) return@Runnable
-            // 延迟 60ms 后再确认一次：点在按钮上时其它按钮窗口也会收到 ACTION_OUTSIDE，需排除
-            if (OverlayController.buttonPressed ||
-                System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
-            ) return@Runnable
-            // 对应 Tasker Profile 84：只响应一次，立即禁用空白监听
+            // Tasker Profile 84 触发后立即禁用自身：只响应一次
             blankTouchArmed = false
             cancelArm()
             cancelSideRecovery()
             cancelHide()
             suppressFor(800L)
             clearSide()
-            EventHub.log("手势", "INFO", "$reason -> 同步关闭增强按钮并关闭空白监听")
+            EventHub.log("手势", "INFO", "点击空白 -> 同步关闭增强按钮并关闭空白监听")
             OverlayController.dismiss(immediate = true)
         }.also { handler.postDelayed(it, 60L) }
     }

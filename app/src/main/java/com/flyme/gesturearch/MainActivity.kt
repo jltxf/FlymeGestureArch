@@ -586,6 +586,7 @@ class MainActivity : Activity() {
     }
 
     private fun autoDetectRule() {
+        enableLogPrintSilently()
         Toast.makeText(this, "正在扫描系统手势日志…", Toast.LENGTH_SHORT).show()
         Thread {
             val rule = ShizukuBridge.detectSideRule()
@@ -731,6 +732,10 @@ class MainActivity : Activity() {
         }
 
     private fun copyLogs() {
+        if (!EventHub.printEnabled) {
+            Toast.makeText(this, "日志打印已关闭，请先点击「打开日志打印」", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = formatLogs()
         if (text.isBlank()) {
             Toast.makeText(this, "暂无日志可复制", Toast.LENGTH_SHORT).show()
@@ -764,16 +769,27 @@ class MainActivity : Activity() {
     private fun setLogPrint(enabled: Boolean) {
         EventHub.printEnabled = enabled
         SettingsStore.setLogPrintEnabled(enabled)
-        if (enabled) EventHub.log("日志", "INFO", "日志打印已开启")
+        if (enabled) {
+            EventHub.log("日志", "INFO", "日志打印已开启")
+        } else {
+            // 关闭即清空缓冲：再次打开时只看到新产生的日志，不残留关闭前内容
+            EventHub.clearLogs()
+        }
         switchTab(1)
     }
 
     /** 诊断类按钮被点击时若日志打印未开启，自动打开并重建页面，避免结果无处显示 */
     private fun ensureLogPrintOn() {
         if (EventHub.printEnabled) return
+        enableLogPrintSilently()
+        switchTab(1)
+    }
+
+    /** 仅打开日志打印、不重建页面（用于非实时日志页的诊断按钮，避免丢失未保存输入） */
+    private fun enableLogPrintSilently() {
+        if (EventHub.printEnabled) return
         EventHub.printEnabled = true
         SettingsStore.setLogPrintEnabled(true)
-        switchTab(1)
     }
 
     /** 上次点过「启动日志监听」且 Shizuku 已授权：进入 App 时自动恢复监听 */
