@@ -166,6 +166,17 @@ object ArcCalibrator {
                 return
             }
         val old = ArcLayout.defaultGeometry(s, screenW, screenH)
+        if (!ArcLayout.isReasonableGeometry(fit.geometry, screenW, screenH)) {
+            val msg = "校准结果不合理（圆心(${fit.geometry.cx.roundToInt()},${fit.geometry.cy.roundToInt()}) " +
+                "半径${fit.geometry.radius.roundToInt()} 角度${fit.geometry.startAngle.roundToInt()}°~${fit.geometry.endAngle.roundToInt()}°），" +
+                "已保留原标定，请重新校准"
+            EventHub.log("校准", "WARN", msg)
+            if (armed) {
+                lastStatus = "校准中 · 第${attemptCount}次：$msg"
+                CalibrationBanner.show(lastStatus)
+            }
+            return
+        }
         s.arcCenterXRatio = fit.geometry.cx / screenW
         s.arcCenterYRatio = fit.geometry.cy / screenH
         s.arcRadiusRatio = fit.geometry.radius / screenW

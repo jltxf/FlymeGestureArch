@@ -7,6 +7,7 @@ import kotlin.math.asin
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -42,36 +43,39 @@ object ArcLayout {
     /** 第 3 列（内侧环）固定只放 3 个图标 */
     private const val INNER_COLUMN_SLOTS = 3
 
-    /** 第 1 列首环固定 7 个（与系统 7 个图标一一径向对齐），超过 7 个自动扩到下一环 */
-    private const val FIRST_OUTER_SLOTS = SYSTEM_ICON_COUNT
-
     /** 原生系统图标弧半径（Tasker 标定 + 用户径向微调） */
     private fun nativeRadius(settings: AppSettings, radius: Float, density: Float): Float =
         max(80f * density, radius + settings.arcOffsetDp * density)
 
-    /** 第 4 个系统图标所在射线（系统 7 个图标均匀分布，中点即第 4 个） */
-    private fun baseAngle(geo: ArcGeometry): Float = (geo.startAngle + geo.endAngle) / 2f
-
-    /** 系统图标的角度步长：7 个图标把系统图标弧分成 6 段 */
-    private fun systemStep(geo: ArcGeometry): Float =
-        (geo.endAngle - geo.startAngle) / (SYSTEM_ICON_COUNT - 1)
-
     /**
-     * 图标格 = 系统 7 个图标之间的弦长（不是固定的 40dp+10dp）。
-     * 真机 density=4 时 40dp 图标已达 160px，若按 50dp=200px 分格，
-     * 系统弧上只能塞 5 个槽位（用户看到的「只能写 5 个图标」）；
-     * 改为跟随系统图标实际间距 171px 后，三列自然同心且不会互相遮挡。
+     * 校准结果合理性守卫：旧版校准可能只拟合到一小段弧或异常圆心，写回配置后会让
+     * 「逐点安全区判定」把首环 7 个槽位砍到只剩 1 个（实机日志：第 1 列 1/4）。
+     * 参数不合理时回退到 Tasker 六点标定的默认拱形，保证三列同心圆始终成立。
      */
-    private fun slotCell(settings: AppSettings, geo: ArcGeometry, density: Float): Float =
-        (2.0 * nativeRadius(settings, geo.radius, density) *
-                sin(Math.toRadians(systemStep(geo).toDouble() / 2.0))).toFloat()
-            .coerceAtLeast(ICON_DIAMETER_DP * density) * settings.dualArcGapRings.coerceIn(0.4f, 3f)
-            .coerceAtLeast(ICON_DIAMETER_DP * density)
+    /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内 */
+    fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
+        val span = geo.endAngle - geo.startAngle
+        val spanOk = span in 45f..120f
+        val centerOk = geo.cx in (-0.55f * screenW)..(0.25f * screenW) &&
+                geo.cy in (0.65f * screenH)..(1.25f * screenH)
+        val radiusOk = geo.radius in (0.40f * screenW)..(0.95f * screenW)
+        return spanOk && centerOk && radiusOk
+    }
+
+    private fun resolvedGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
+        val geo = defaultGeometry(settings, screenW, screenH)
+        if (isReasonableGeometry(geo, screenW, screenH)) return geo
+        return ArcGeometry(
+            cx = screenW * -0.0624f,
+            cy = screenH * 0.9374f,
+            radius = screenW * 0.624f,
+            startAngle = -79.7f,
+            endAngle = -10.6f
+        )
+    }
 
     private data class RingPlan(
         val geo: ArcGeometry,
-        /** 系统第 4 个图标所在射线，所有同心环都以它为对称基点 */
-        val midAngle: Float,
         /** 第 3 列半径与角度（与系统第 2/4/6 个图标同射线） */
         val innerRadius: Float,
         val innerAngles: List<Float>,
@@ -80,74 +84,68 @@ object ArcLayout {
     )
 
     /**
-     * 三列同心圆布局（对应参考图标注的 1/2/3 列）：
+     * 三列同心圆布局（对应参考图标注的 1/2/3 列），容量按结构固定、不再由逐点越界裁剪：
      * - 第 2 列 = Flyme 系统手势绘制的 7 个图标，半径 nativeRadius、角度步长 systemStep；
-     * - 第 3 列 = 系统弧内侧一个图标格，固定 3 个（对齐系统第 2/4/6 个图标的射线）；
-     * - 第 1 列 = 系统弧外侧一个图标格，首环固定 7 个，角度与系统 7 个图标**完全相同**（径向一一对齐）；
-     *   超过 7 个图标时自动扩到下一环，下一环以同一圆心、按自身半径的弦长步长放 9 个，再下一环 11 个……
-     * 所有环的角度都以「系统第 4 个图标」的射线为对称基点向两侧展开，
-     * 不会像旧版那样取安全区交集裁剪出不对称窗口、再各环独立均分，导致圆心相同却整体错开。
-     * 屏幕放不下时就对称地少放两端槽位，容量不再增加则停止外扩。
+     * - 第 3 列 = 系统弧内侧一列，固定 3 个（对齐系统第 2/4/6 个图标的射线）；
+     * - 第 1 列 = 系统弧外侧一列，首环固定 7 个（与系统 7 条射线完全相同，径向一一对齐）；
+     *   超过 7 个自动扩到下一环，容量固定 9、11、13…，直到整环超出屏幕安全区才停止。
+     * 所有环以「系统第 4 个图标」的射线为对称基点向两侧展开。
      */
     private fun buildRingPlan(
         settings: AppSettings, screenW: Int, screenH: Int, density: Float
     ): RingPlan {
-        val geo = defaultGeometry(settings, screenW, screenH)
+        val geo = resolvedGeometry(settings, screenW, screenH)
         val native = nativeRadius(settings, geo.radius, density)
-        val cell = slotCell(settings, geo, density)
-        val mid = baseAngle(geo)
-        val sysStep = systemStep(geo)
-        val half = ICON_DIAMETER_DP * density / 2f
+        val span = (geo.endAngle - geo.startAngle).coerceAtLeast(1f)
+        val sysStep = span / (SYSTEM_ICON_COUNT - 1)
+        val mid = (geo.startAngle + geo.endAngle) / 2f
+        val iconPx = ICON_DIAMETER_DP * density
+        // 图标格距取系统 7 图标实际弦长，且不小于图标直径（不重叠）
+        val chord = maxOf(
+            iconPx,
+            2f * native * sin(Math.toRadians((sysStep / 2f).toDouble())).toFloat()
+        )
+        val gapMul = settings.dualArcGapRings.coerceIn(0.4f, 3f)
+        val ringGap = maxOf(chord * gapMul, iconPx)
+        val half = iconPx / 2f
         val margin = 2f * density
 
-        fun inSafe(radius: Float, angle: Float): Boolean {
+        fun point(radius: Float, angle: Float): PointF {
             val rad = Math.toRadians(angle.toDouble())
-            val x = geo.cx + radius * cos(rad).toFloat()
-            val y = geo.cy + radius * sin(rad).toFloat()
-            return x >= half + margin && x <= screenW - half - margin &&
-                    y >= half + margin && y <= screenH - half - margin
+            return PointF(
+                geo.cx + radius * cos(rad).toFloat(),
+                geo.cy + radius * sin(rad).toFloat()
+            )
+        }
+        fun inSafe(radius: Float, angle: Float): Boolean {
+            val p = point(radius, angle)
+            return p.x >= half + margin && p.x <= screenW - half - margin &&
+                    p.y >= half + margin && p.y <= screenH - half - margin
         }
 
-        /** 以 mid 为基点对称展开奇数个槽位；任一侧越界就停止向外扩，保证仍以第 4 个图标为轴 */
-        fun symmetricAngles(radius: Float, step: Float, wanted: Int): List<Float> {
-            val left = ArrayList<Float>()
-            val right = ArrayList<Float>()
-            for (k in 1..(wanted - 1) / 2) {
-                val a = mid - k * step
-                val b = mid + k * step
-                if (!inSafe(radius, a) || !inSafe(radius, b)) break
-                left.add(0, a)
-                right.add(b)
-            }
-            return left + listOf(mid) + right
+        // 第 3 列：固定 3 个，与系统第 2/4/6 个图标同射线，半径内缩一个环距
+        val innerRadius = max(80f * density, native - ringGap)
+        val innerAngles = (0 until INNER_COLUMN_SLOTS).map { k ->
+            mid + (k - (INNER_COLUMN_SLOTS - 1) / 2f) * (2f * sysStep)
         }
 
-        // 第 3 列：以 mid 为轴、与系统第 2/4/6 个图标同射线，半径小一圈；极端窄屏时退到相邻射线
-        val innerRadius = max(80f * density, native - cell)
-        var innerAngles = symmetricAngles(innerRadius, 2f * sysStep, INNER_COLUMN_SLOTS)
-        if (innerAngles.size < INNER_COLUMN_SLOTS) {
-            innerAngles = symmetricAngles(innerRadius, sysStep, INNER_COLUMN_SLOTS)
-        }
-
+        // 第 1 列：首环固定 7 个、与系统 7 条射线一致；之后容量 7+2n，整环越界则停止外扩
         val rings = ArrayList<Pair<Float, List<Float>>>()
-        var prevCap = 0
-        for (idx in 0 until settings.outerMaxRings.coerceIn(1, 6)) {
-            val radius = native + (idx + 1) * cell
-            // 首环沿用系统图标的 7 条射线；外环按半径求弦长步长（GestureEVO Ring 公式），容量递增
-            val wanted = FIRST_OUTER_SLOTS + 2 * idx
-            val ratio = (cell / (2f * radius)).coerceIn(0f, 1f).toDouble()
-            val step = if (idx == 0) sysStep else Math.toDegrees(2.0 * asin(ratio)).toFloat()
-            val angles = symmetricAngles(radius, step, wanted)
-            // 铺满屏幕后不再外扩：容量不比上一环多时停止，避免出现更外但更空的环
-            if (idx > 0 && angles.size <= prevCap) break
+        val maxRings = settings.outerMaxRings.coerceIn(1, 6)
+        for (idx in 0 until maxRings) {
+            val cap = SYSTEM_ICON_COUNT + 2 * idx
+            val radius = native + (idx + 1) * ringGap
+            val angles = if (idx == 0) {
+                (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * sysStep }
+            } else {
+                val ratio = (ringGap / (2f * radius)).coerceIn(0f, 1f).toDouble()
+                val step = Math.toDegrees(2.0 * asin(ratio)).toFloat()
+                (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * step }
+            }
+            if (idx > 0 && angles.any { !inSafe(radius, it) }) break
             rings.add(radius to angles)
-            prevCap = angles.size
         }
-        if (rings.isEmpty()) {
-            val radius = native + cell
-            rings.add(radius to symmetricAngles(radius, sysStep, FIRST_OUTER_SLOTS))
-        }
-        return RingPlan(geo, mid, innerRadius, innerAngles, rings)
+        return RingPlan(geo, innerRadius, innerAngles, rings)
     }
 
     /** 全部三列槽位：第 3 列(INNER) 3 个在前，第 1 列及其外扩环(OUTER)按环序铺开 */
@@ -155,13 +153,23 @@ object ArcLayout {
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
     ): List<Slot> {
         val plan = buildRingPlan(settings, screenW, screenH, density)
+        val iconPx = ICON_DIAMETER_DP * density
+        val half = iconPx / 2f
+        val margin = 2f * density
         val result = ArrayList<Slot>()
         fun slotAt(radius: Float, angle: Float, zone: ArcZone, ring: Int, index: Int) {
             val rad = Math.toRadians(angle.toDouble())
             var x = plan.geo.cx + radius * cos(rad).toFloat()
             val y = plan.geo.cy + radius * sin(rad).toFloat()
             if (side == GestureSide.RIGHT) x = screenW - x
-            result.add(Slot(PointF(x, y), zone, ring, index))
+            // 仅首环/内侧列极端贴边时生效，保证图标始终落在屏幕内、不因越界被丢弃
+            result.add(Slot(
+                PointF(
+                    x.coerceIn(half + margin, screenW - half - margin),
+                    y.coerceIn(half + margin, screenH - half - margin)
+                ),
+                zone, ring, index
+            ))
         }
         plan.innerAngles.forEachIndexed { i, angle ->
             slotAt(plan.innerRadius, angle, ArcZone.INNER, 0, i)
@@ -190,9 +198,9 @@ object ArcLayout {
         ringCapacities(settings, screenW, screenH, density).drop(1)
 
     /**
-     * 按「第 3 列放 INNER、第 1 列从首环 7 个填满再往外扩 9/11… 环」的顺序，把已配置图标放进三列同心环槽位。
-     * 槽位几何只由系统图标弧的圆心、第 4 个图标射线与系统图标间距决定，与配置数量无关：
-     * 增删图标只会改变显示个数，不会把整条弧重新铺开，因此排列始终与系统图标同心对齐。
+     * 按「第 3 列居中选择、第 1 列从首环填满再往外扩」的顺序，把已配置图标放进三列同心环槽位。
+     * 某环未填满时取以系统第 4 个图标射线为中心的连续槽位，图标不会全挤在一侧；
+     * 返回槽位的 actionIndex 重新按 0..n-1 编号，保证与配置列表一一对应。
      * 实际使用与轮盘预览都不绘制「＋」号，添加入口只在轮盘组管理页。
      */
     fun computeDualArcSlots(
@@ -206,16 +214,35 @@ object ArcLayout {
     ): List<Slot> {
         val all = ringSlots(settings, side, screenW, screenH, density)
         val result = ArrayList<Slot>()
-        var inner = 0
-        var outer = 0
-        for (slot in all) {
-            if (slot.zone == ArcZone.INNER) {
-                if (inner < innerCount) { result.add(slot); inner++ }
-            } else {
-                if (outer < outerCount) { result.add(slot); outer++ }
+        val innerSlots = all.filter { it.zone == ArcZone.INNER }
+        val takeInner = innerCount.coerceIn(0, innerSlots.size)
+        val innerStart = (innerSlots.size - takeInner) / 2
+        for (i in 0 until takeInner) {
+            result.add(innerSlots[innerStart + i].copy(actionIndex = i))
+        }
+        var remaining = outerCount.coerceIn(0, all.count { it.zone == ArcZone.OUTER })
+        var actionIdx = 0
+        val rings = all.filter { it.zone == ArcZone.OUTER }.groupBy { it.ringIndex }.toSortedMap()
+        for ((_, list) in rings) {
+            if (remaining <= 0) break
+            val take = minOf(remaining, list.size)
+            val start = (list.size - take) / 2
+            for (i in 0 until take) {
+                result.add(list[start + i].copy(actionIndex = actionIdx++))
             }
+            remaining -= take
         }
         return result
+    }
+
+    /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与校准参数 */
+    fun describeGeometry(settings: AppSettings, screenW: Int, screenH: Int, density: Float): String {
+        val geo = resolvedGeometry(settings, screenW, screenH)
+        val caps = ringCapacities(settings, screenW, screenH, density)
+        return "屏幕 ${screenW}x${screenH} density=$density " +
+                "圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) 半径${geo.radius.roundToInt()} " +
+                "角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° " +
+                "容量(第3列+第1列各环)=${caps.joinToString("+")}"
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry = ArcGeometry(

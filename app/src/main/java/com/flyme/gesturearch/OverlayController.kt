@@ -193,10 +193,12 @@ object OverlayController {
         val shownOuter = slots.count { it.zone == ArcZone.OUTER }
         if (shownInner < inner.size || shownOuter < outer.size) {
             EventHub.log("悬浮窗", "WARN",
-                "三列槽位已满：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size} 个可绘制，可减少图标或增加外扩环数")
+                "三列槽位不足：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size} 个可绘制；" +
+                        ArcLayout.describeGeometry(settings, screenW, screenH, density))
         } else {
             EventHub.log("悬浮窗", "DEBUG",
-                "三列槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size}")
+                "三列槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size}；" +
+                        ArcLayout.describeGeometry(settings, screenW, screenH, density))
         }
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer
