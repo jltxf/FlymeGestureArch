@@ -87,11 +87,13 @@ data class AppSettings(
     var buttonCount: Int = 6,                 // 与 Flyme 6 个快捷按钮对应，可设 1~8
     var layoutMode: String = "ARC",           // ARC 拱形 / GRID 网格（参考 GestureEVO rectangleLayout）
     var gridColumns: Int = 4,                 // 参考 ActionConfig.rectangleColumns
-    var arcRadiusRatio: Float = 0.624f,       // 由 Tasker 六点拟合：R=673.7 / 1080
-    var arcCenterXRatio: Float = -0.0624f,    // 圆心 (-67.4, 2193.4) / (1080, 2340)
-    var arcCenterYRatio: Float = 0.9374f,
-    var arcStartAngle: Float = -79.7f,        // 第 1 个菜单角度
-    var arcEndAngle: Float = -10.6f,          // 第 6 个菜单角度
+    // 默认几何：系统 7 图标弧 = 以左下/右下角为圆心、半径 0.62W、-81°~-9° 每 12° 一个
+    // （1368x3192 真机实测拟合中位误差 < 1px；更换机型/版本时唤出手势会自动用节点实测覆盖）
+    var arcRadiusRatio: Float = 0.62f,        // 系统图标弧基准半径 / 屏宽
+    var arcCenterXRatio: Float = 0.0f,        // 圆心 X（左侧坐标系）：屏幕左边缘
+    var arcCenterYRatio: Float = 1.0f,        // 圆心 Y：屏幕底边
+    var arcStartAngle: Float = -81.0f,        // 系统第 1 个图标角度
+    var arcEndAngle: Float = -9.0f,           // 系统第 7 个图标角度（中点正好是第 4 个 -45°）
     var arcOffsetDp: Float = 0f,               // 相对标定原生弧的整体径向微调（dp，负=整体向内）
     // 图标直径统一由 ICON_DIAMETER_DP 常量决定（固定 40dp），不再持久化、不暴露设置项
     var iconPaddingDp: Int = 6,               // 参考 ActionConfig.iconPadding

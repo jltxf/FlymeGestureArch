@@ -12,10 +12,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 由 Tasker 脚本「显示原位置」的 6 个坐标拟合得到的拱形：
- * 圆心 (-67.4, 2193.4)，半径 673.7，角度 -79.7° ~ -10.6°（以 1080x2340 为基准）。
- * 右侧为左侧沿屏幕竖轴镜像，左右对称排列。
- * 当无障碍读到 Flyme 实际快捷按钮节点时，可实时重新拟合圆心/半径/角度，适配不同机型与分辨率。
+ * 拱形几何：
+ * - 默认值来自 1368x3192 真机实测的系统手势 7 个图标（圆心在左下角内侧下方，约 H-22px，
+ *   半径约 0.60W，跨度约 74°）；不同机型/系统版本可在唤出手势时通过无障碍节点自动重新拟合。
+ * - 第 2 列 = 系统手势绘制的 7 个图标，第 3 列（内侧）固定 3 个、第 1 列（外侧）首环 7 个，
+ *   均以系统第 4 个图标所在射线为对称基点，左右侧沿屏幕竖轴镜像。
  */
 object ArcLayout {
 
@@ -55,10 +56,10 @@ object ArcLayout {
     /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内 */
     fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
         val span = geo.endAngle - geo.startAngle
-        val spanOk = span in 45f..120f
-        val centerOk = geo.cx in (-0.55f * screenW)..(0.25f * screenW) &&
-                geo.cy in (0.65f * screenH)..(1.25f * screenH)
-        val radiusOk = geo.radius in (0.40f * screenW)..(0.95f * screenW)
+        val spanOk = span in 40f..125f
+        val centerOk = geo.cx in (-0.55f * screenW)..(0.30f * screenW) &&
+                geo.cy in (0.60f * screenH)..(1.30f * screenH)
+        val radiusOk = geo.radius in (0.35f * screenW)..(1.00f * screenW)
         return spanOk && centerOk && radiusOk
     }
 
@@ -66,11 +67,11 @@ object ArcLayout {
         val geo = defaultGeometry(settings, screenW, screenH)
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
         return ArcGeometry(
-            cx = screenW * -0.0624f,
-            cy = screenH * 0.9374f,
-            radius = screenW * 0.624f,
-            startAngle = -79.7f,
-            endAngle = -10.6f
+            cx = 0f,
+            cy = screenH.toFloat(),
+            radius = screenW * 0.62f,
+            startAngle = -81f,
+            endAngle = -9f
         )
     }
 
@@ -100,13 +101,11 @@ object ArcLayout {
         val sysStep = span / (SYSTEM_ICON_COUNT - 1)
         val mid = (geo.startAngle + geo.endAngle) / 2f
         val iconPx = ICON_DIAMETER_DP * density
-        // 图标格距取系统 7 图标实际弦长，且不小于图标直径（不重叠）
-        val chord = maxOf(
-            iconPx,
-            2f * native * sin(Math.toRadians((sysStep / 2f).toDouble())).toFloat()
-        )
+        // 系统 7 图标实际弦长，作为相邻列（环间距）与同环最小弦长的基准；同时保证不重叠
+        val sysChord = 2f * native * sin(Math.toRadians((sysStep / 2f).toDouble())).toFloat()
         val gapMul = settings.dualArcGapRings.coerceIn(0.4f, 3f)
-        val ringGap = maxOf(chord * gapMul, iconPx)
+        val minGap = iconPx * 1.08f
+        val ringGap = maxOf(maxOf(sysChord, iconPx * 1.12f) * gapMul, minGap)
         val half = iconPx / 2f
         val margin = 2f * density
 
@@ -129,21 +128,34 @@ object ArcLayout {
             mid + (k - (INNER_COLUMN_SLOTS - 1) / 2f) * (2f * sysStep)
         }
 
-        // 第 1 列：首环固定 7 个、与系统 7 条射线一致；之后容量 7+2n，整环越界则停止外扩
+        // 第 1 列：首环固定 7 个、与系统 7 条射线一致；外扩环容量必须严格递增（9、11…），
+        // 若整环放不进屏幕则以 -2 递减容量重试；某环放不下比上一环更多的图标时停止外扩。
         val rings = ArrayList<Pair<Float, List<Float>>>()
         val maxRings = settings.outerMaxRings.coerceIn(1, 6)
+        var prevCap = 0
         for (idx in 0 until maxRings) {
-            val cap = SYSTEM_ICON_COUNT + 2 * idx
             val radius = native + (idx + 1) * ringGap
-            val angles = if (idx == 0) {
-                (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * sysStep }
-            } else {
-                val ratio = (ringGap / (2f * radius)).coerceIn(0f, 1f).toDouble()
-                val step = Math.toDegrees(2.0 * asin(ratio)).toFloat()
-                (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * step }
+            if (idx == 0) {
+                val angles = (0 until SYSTEM_ICON_COUNT).map { k -> geo.startAngle + k * sysStep }
+                rings.add(radius to angles)
+                prevCap = SYSTEM_ICON_COUNT
+                continue
             }
-            if (idx > 0 && angles.any { !inSafe(radius, it) }) break
-            rings.add(radius to angles)
+            var cap = SYSTEM_ICON_COUNT + 2 * idx
+            var chosen: List<Float>? = null
+            while (cap > prevCap) {
+                val ratio = (ringGap / (2f * radius)).coerceIn(0f, 0.98f)
+                val step = Math.toDegrees(2.0 * asin(ratio.toDouble())).toFloat()
+                val angles = (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * step }
+                if (angles.all { inSafe(radius, it) }) {
+                    chosen = angles
+                    break
+                }
+                cap -= 2
+            }
+            if (chosen == null) break
+            rings.add(radius to chosen)
+            prevCap = chosen.size
         }
         return RingPlan(geo, innerRadius, innerAngles, rings)
     }
@@ -226,13 +238,140 @@ object ArcLayout {
         for ((_, list) in rings) {
             if (remaining <= 0) break
             val take = minOf(remaining, list.size)
-            val start = (list.size - take) / 2
-            for (i in 0 until take) {
-                result.add(list[start + i].copy(actionIndex = actionIdx++))
+            // 从第 4 个系统图标所在的中间射线开始、左右对称逐个补齐，未填满时也以中点对齐
+            val order = ArrayList<Int>()
+            val center = (list.size - 1) / 2
+            order.add(center)
+            var d = 1
+            while (order.size < list.size) {
+                if (center - d >= 0) order.add(center - d)
+                if (center + d < list.size) order.add(center + d)
+                d++
+            }
+            for (i in order.take(take).sorted()) {
+                result.add(list[i].copy(actionIndex = actionIdx++))
             }
             remaining -= take
         }
         return result
+    }
+
+    /** 从系统手势面板节点实测拟合出的 7 图标几何 */
+    data class SystemArcFit(
+        val geometry: ArcGeometry,
+        val pointCount: Int,
+        val maxResidualPx: Float,
+        val slotResidualDeg: Float
+    )
+
+    /**
+     * 由系统面板图标中心点拟合几何，不依赖旧 Tasker 标定先验：
+     * 1) 按整体重心判断左右侧并镜像到左侧坐标（不再按屏幕中线切分，避免把跨过中线的图标丢掉）；
+     * 2) 最小二乘拟合圆并剔除最多 2 个离群点；
+     * 3) 把观测角度映射到系统 7 个等距槽位（允许缺失 1~3 个节点），线性回归求起点角与步长。
+     * 仅当圆残差、角度槽位残差、圆心/半径/角度都在合理范围内才返回结果。
+     */
+    fun fitSystemArc(points: List<PointF>, screenW: Int, screenH: Int): SystemArcFit? {
+        if (points.size < 4) return null
+        val meanX = points.map { it.x }.average().toFloat()
+        val mirrored = if (meanX > screenW * 0.5f) points.map { PointF(screenW - it.x, it.y) }
+                       else points.toList()
+        // 同一图标可能同时命中父/子节点：按中心去重
+        val unique = ArrayList<PointF>()
+        for (p in mirrored) {
+            if (unique.none { kotlin.math.hypot((it.x - p.x).toDouble(), (it.y - p.y).toDouble()) < 12.0 }) {
+                unique.add(p)
+            }
+        }
+        if (unique.size < 4) return null
+        var pts = unique.sortedBy { it.y }
+        if (pts.size > SYSTEM_ICON_COUNT) pts = pts.take(SYSTEM_ICON_COUNT)
+        var fit = fitCircle(pts) ?: return null
+        var inliers = pts
+        repeat(2) {
+            if (inliers.size <= 4) return@repeat
+            val residuals = inliers.map { p ->
+                abs(kotlin.math.hypot((p.x - fit.first).toDouble(), (p.y - fit.second).toDouble()) - fit.third).toFloat()
+            }
+            val maxRes = residuals.maxOrNull() ?: 0f
+            if (maxRes <= maxOf(10f, fit.third * 0.045f)) return@repeat
+            val worst = residuals.indexOf(maxRes)
+            val trimmed = inliers.filterIndexed { i, _ -> i != worst }
+            val refit = fitCircle(trimmed) ?: return@repeat
+            inliers = trimmed
+            fit = refit
+        }
+        if (inliers.size < 4) return null
+        val (cx, cy, radius) = fit
+        if (cx !in (-0.55f * screenW)..(0.30f * screenW)) return null
+        if (cy !in (0.60f * screenH)..(1.30f * screenH)) return null
+        if (radius !in (0.35f * screenW)..(1.00f * screenW)) return null
+        val residualPx = inliers.maxOf { p ->
+            abs(kotlin.math.hypot((p.x - cx).toDouble(), (p.y - cy).toDouble()) - radius).toFloat()
+        }
+        if (residualPx > maxOf(14f, radius * 0.055f)) return null
+        val angles = inliers.map {
+            Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
+        }.sorted()
+        if (angles.first() < -110f || angles.last() > 25f) return null
+        val slotFit = fitSevenSlots(angles) ?: return null
+        val (a0, step, slotResidual) = slotFit
+        if (step !in 6f..22f) return null
+        val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
+        val geo = ArcGeometry(cx, cy, radius, a0, end)
+        if (!isReasonableGeometry(geo, screenW, screenH)) return null
+        return SystemArcFit(geo, inliers.size, residualPx, slotResidual)
+    }
+
+    /** 把升序观测角度对齐到 7 个等距槽位：枚举缺失槽位组合，线性回归取残差最小者 */
+    private fun fitSevenSlots(angles: List<Float>): Triple<Float, Float, Float>? {
+        val n = angles.size
+        if (n < 4 || n > SYSTEM_ICON_COUNT) return null
+        var bestErr = Float.MAX_VALUE
+        var best: Triple<Float, Float, Float>? = null
+        val chosen = IntArray(n)
+        fun rec(startSlot: Int, depth: Int) {
+            if (depth == n) {
+                var sumI = 0f
+                var sumA = 0f
+                for (i in 0 until n) {
+                    sumI += chosen[i]
+                    sumA += angles[i]
+                }
+                val meanI = sumI / n
+                val meanA = sumA / n
+                var num = 0f
+                var den = 0f
+                for (i in 0 until n) {
+                    val di = chosen[i] - meanI
+                    num += di * (angles[i] - meanA)
+                    den += di * di
+                }
+                if (den <= 0f) return
+                val step = num / den
+                if (step <= 0f) return
+                val a0 = meanA - step * meanI
+                var maxErr = 0f
+                for (i in 0 until n) {
+                    val err = abs(angles[i] - (a0 + step * chosen[i]))
+                    if (err > maxErr) maxErr = err
+                }
+                if (maxErr < bestErr) {
+                    bestErr = maxErr
+                    best = Triple(a0, step, maxErr)
+                }
+                return
+            }
+            val maxSlot = SYSTEM_ICON_COUNT - (n - depth)
+            for (slot in startSlot..maxSlot) {
+                chosen[depth] = slot
+                rec(slot + 1, depth + 1)
+            }
+        }
+        rec(0, 0)
+        val b = best ?: return null
+        if (bestErr > maxOf(1.2f, b.second * 0.12f)) return null
+        return b
     }
 
     /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与校准参数 */

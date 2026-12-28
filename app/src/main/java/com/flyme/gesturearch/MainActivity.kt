@@ -314,7 +314,7 @@ class MainActivity : Activity() {
             "• SystemGesture-BottomPressDetect 的 [-1] ACTION_DOWN，正则 x=(\\d+)\\. 与 500/1080 比较 → 判定 Left/Right，并关闭「点击空白」监听（Profile 56）\n" +
             "• ActivityManager: ... com.flyme.ACTION_STOP_ONE_HANDED from system → 有左右值时显示拱形按钮，随后清空左右值（Profile 82 / Task 83）\n" +
             "• 显示后延迟 400ms 启用「点击空白」监听；SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing 命中后关闭监听并收起全部按钮（Profile 84 / Task 64）\n" +
-            "• 原 6 按钮坐标拟合圆心 (-67.4, 2193.4)、半径 673.7、角度 -79.7°~-10.6°（1080×2340）\n" +
+            "• 默认几何按 1368×3192 实测系统 7 图标弧设置；每次唤出手势都会用无障碍节点重新拟合圆心、半径、角度并立即重绘\n" +
             "• 按钮动作类型、内边距、网格列数等参考 LumiaGG/GestureEVO；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
         box.addView(info)
     }
@@ -333,10 +333,10 @@ class MainActivity : Activity() {
             "圆心比例 (${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)}) · " +
             "基准半径 ${geo.radius.roundToInt()}px（比例 ${s.arcRadiusRatio.toString().take(7)}）· " +
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
-            if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定", 12f))
+            if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）", 12f))
         base.addView(label(this,
             "三列同心圆以系统手势第 4 个图标所在射线为对齐基点：第 2 列为系统 7 个图标，第 1 列（外侧）首环 7 个与其径向一一对齐，超过 7 个扩到 9、11… 的下一环，第 3 列（内侧）固定 3 个；" +
-                "两列相对系统弧各偏移 ${s.dualArcGapRings} 倍系统图标间距。图标直径固定 ${ICON_DIAMETER_DP}dp。校准只微调角度与基准半径。", 12f))
+                "两列相对系统弧各偏移 ${s.dualArcGapRings} 倍系统图标间距。图标直径固定 ${ICON_DIAMETER_DP}dp。校准会实测系统 7 个图标并同时重算圆心、半径与角度。", 12f))
         base.addView(row(this,
             primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
                 ArcCalibrator.start { result ->

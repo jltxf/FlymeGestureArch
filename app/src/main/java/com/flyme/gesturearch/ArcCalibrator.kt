@@ -13,11 +13,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 首次引导 / 重新校准：读取 Flyme 原生手势面板六个按钮的实际中心点，
- * 最小二乘拟合拱形圆心、半径与角度，并微调到 AppSettings。
+ * 首次引导 / 手动校准 / 每次唤出自动对齐：读取 Flyme 原生手势面板 7 个图标节点的实际中心点，
+ * 最小二乘拟合圆 + 7 等距槽位回归，得到圆心、半径与角度并写回 AppSettings。
  *
- * 校准模式持续有效直到成功或用户取消，不设一次性超时窗口（避免离开 App 授权时失效）；
- * 每次唤出手势都会在面板绘制的多个时间点采样，并输出真实节点树供对齐。
+ * 每次唤出手势都会在多个时间点采样（动画稳定后取两次一致结果），自动对齐后立即重绘；
  * 严格限定职责：只采集几何并写配置，不改变 Tasker 三条日志显隐判定主链路。
  */
 object ArcCalibrator {
@@ -34,6 +33,9 @@ object ArcCalibrator {
     @Volatile private var lastDiagMs = 0L
     @Volatile private var running = false
     @Volatile private var attemptCount = 0
+    @Volatile private var samplingRun = 0
+    @Volatile private var panelShownAtMs = 0L
+    private var pendingAutoGeo: ArcLayout.ArcGeometry? = null
     @Volatile private var lastStatus = "尚未开启校准"
     private var callback: ((Result) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
@@ -49,17 +51,18 @@ object ArcCalibrator {
         }
     }
 
-    /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别六个按钮 */
+    /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别 7 个系统图标 */
     fun start(onResult: ((Result) -> Unit)? = null) {
         mainHandler.post {
             armed = true
+            samplingRun++
             lastAttemptMs = 0L
             attemptCount = 0
             callback = onResult
-            lastStatus = "校准中：请唤出 Flyme 原生手势，保持六个按钮不动"
+            lastStatus = "校准中：请唤出 Flyme 原生手势，保持七个图标不动"
             EventHub.log("校准", "INFO",
-                "已进入持续校准模式（不会超时）：请从屏幕左下/右下角唤出 Flyme 原生手势，保持六个按钮不动")
-            CalibrationBanner.show("拱形校准中：请唤出 Flyme 原生手势，保持六个按钮不动")
+                "已进入持续校准模式（不会超时）：请从屏幕左下/右下角唤出 Flyme 原生手势，保持七个图标不动")
+            CalibrationBanner.show("拱形校准中：请唤出 Flyme 原生手势，保持七个图标不动")
             Toast.makeText(App.appContext, "拱形自动校准已开始：请唤出 Flyme 原生手势", Toast.LENGTH_LONG).show()
             EventHub.emit(calibrationEvent(true, 0))
         }
@@ -68,6 +71,7 @@ object ArcCalibrator {
     fun cancel() {
         mainHandler.post {
             armed = false
+            samplingRun++
             callback = null
             lastStatus = "已结束校准"
             CalibrationBanner.hide()
@@ -75,11 +79,22 @@ object ArcCalibrator {
         }
     }
 
-    /** GestureCoordinator 收到显示广播时调用：原生面板比广播晚约 1.1 秒生效，多阶段采样 */
+    /** GestureCoordinator 收到显示广播时调用：无论是否手动校准，都自动采样系统 7 图标节点 */
     fun onPanelShown() {
-        if (!armed) return
-        for (delay in longArrayOf(220L, 650L, 1_250L, 1_700L, 2_200L)) {
-            mainHandler.postDelayed({ attemptAsync(currentService) }, delay)
+        val gen = ++samplingRun
+        panelShownAtMs = System.currentTimeMillis()
+        pendingAutoGeo = null
+        if (currentService == null && !armed) return
+        val delays = if (armed) longArrayOf(200L, 500L, 850L, 1_250L, 1_750L, 2_300L)
+                     else longArrayOf(220L, 520L, 880L, 1_350L, 1_900L, 2_600L)
+        for (delay in delays) {
+            mainHandler.postDelayed({
+                if (gen != samplingRun) return@postDelayed
+                val manual = armed
+                if (!manual && !OverlayController.isShowing) return@postDelayed
+                if (currentService == null && !manual) return@postDelayed
+                attemptAsync(currentService, manual)
+            }, delay)
         }
     }
 
@@ -89,21 +104,22 @@ object ArcCalibrator {
         if (!armed || event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg == App.appContext.packageName) return
-        attemptAsync(service)
+        attemptAsync(service, true)
     }
 
     private fun calibrationEvent(active: Boolean, points: Int): GestureEvent =
         GestureEvent.LogLine("校准", if (active) "等待原生手势 ($points 点)" else "校准结束", active)
 
-    private fun attemptAsync(service: AccessibilityService?) {
-        if (!armed || running) return
+    private fun attemptAsync(service: AccessibilityService?, manual: Boolean) {
+        if (manual && !armed) return
+        if (running) return
         val now = System.currentTimeMillis()
-        if (now - lastAttemptMs < 250L) return
+        if (now - lastAttemptMs < 200L) return
         lastAttemptMs = now
         running = true
         Thread {
             try {
-                runAttempt(service)
+                runAttempt(service, manual)
             } catch (e: Throwable) {
                 EventHub.log("校准", "WARN", "读取原生按钮节点异常：${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -112,97 +128,135 @@ object ArcCalibrator {
         }.apply { isDaemon = true }.start()
     }
 
-    private fun runAttempt(service: AccessibilityService?) {
+    private fun geometryClose(a: ArcLayout.ArcGeometry, b: ArcLayout.ArcGeometry): Boolean =
+        abs(a.cx - b.cx) <= 6f && abs(a.cy - b.cy) <= 6f && abs(a.radius - b.radius) <= 8f &&
+            abs(a.startAngle - b.startAngle) <= 1.2f && abs(a.endAngle - b.endAngle) <= 1.2f
+
+    /** 手势几何写回配置（左右侧共用同一套镜像几何），返回是否相对旧值有变化 */
+    private fun applyGeometry(fit: ArcLayout.SystemArcFit, screenW: Int, screenH: Int): Boolean {
+        val s = SettingsStore.get()
+        val geo = fit.geometry
+        val old = ArcLayout.defaultGeometry(s, screenW, screenH)
+        val changed = abs(geo.cx - old.cx) > 3f || abs(geo.cy - old.cy) > 3f ||
+            abs(geo.radius - old.radius) > 4f ||
+            abs(geo.startAngle - old.startAngle) > 0.6f ||
+            abs(geo.endAngle - old.endAngle) > 0.6f
+        s.arcCenterXRatio = geo.cx / screenW
+        s.arcCenterYRatio = geo.cy / screenH
+        s.arcRadiusRatio = geo.radius / screenW
+        s.arcStartAngle = geo.startAngle
+        s.arcEndAngle = geo.endAngle
+        s.arcOffsetDp = 0f
+        s.calibrated = true
+        s.calibratedAtMs = System.currentTimeMillis()
+        s.calibratedNodeCount = fit.pointCount
+        SettingsStore.save()
+        return changed
+    }
+
+    private fun runAttempt(service: AccessibilityService?, manual: Boolean) {
         val (screenW, screenH) = OverlayController.screenSize(App.appContext)
         if (screenW <= 0 || screenH <= 0) return
         val density = App.appContext.resources.displayMetrics.density
 
         attemptCount++
-        val a11yNodes = service?.let { collectAccessibilityNodes(it) }.orEmpty()
-        val shellNodes = collectUiautomatorNodes()
-        val nodes = when {
-            a11yNodes.size >= shellNodes.size && a11yNodes.isNotEmpty() -> a11yNodes
-            shellNodes.isNotEmpty() -> shellNodes
-            else -> emptyList()
+        var source = "无障碍"
+        var nodes = service?.let { collectAccessibilityNodes(it) }.orEmpty()
+        if (manual && nodes.size < 6) {
+            val shellNodes = collectUiautomatorNodes()
+            if (shellNodes.size > nodes.size) {
+                nodes = shellNodes
+                source = "Shell uiautomator"
+            }
         }
-        val source = if (nodes === a11yNodes) "无障碍" else "Shell uiautomator"
-        val candidates = candidateNodes(nodes, screenW, screenH, density)
-        val points = pickArcPoints(candidates, screenW, screenH, density)
-        val sample = points.take(8).joinToString(" ") { "(${it.x.roundToInt()},${it.y.roundToInt()})" }
+        val clusters = arcPointClusters(nodes, screenW, screenH, density)
+        val best = clusters.mapNotNull { pts ->
+            ArcLayout.fitSystemArc(pts, screenW, screenH)?.let { it to pts }
+        }.sortedWith(compareByDescending<Pair<ArcLayout.SystemArcFit, List<PointF>>> { it.first.pointCount }
+            .thenBy { it.first.maxResidualPx }).firstOrNull()
         val now = System.currentTimeMillis()
-        val diag = "$source 窗口节点 ${nodes.size} 个，按钮候选 ${candidates.size} 个，拱形点 ${points.size} 个（左侧坐标）：$sample"
-        if (now - lastDiagMs > 4_000L) {
-            lastDiagMs = now
-            EventHub.log("校准", "DEBUG", diag)
-            if (candidates.isNotEmpty()) {
-                EventHub.log("校准/节点", "DEBUG", describeNodes(candidates.take(14)))
+        if (manual || best != null) {
+            val sample = best?.second?.take(8)?.joinToString(" ") {
+                "(${it.x.roundToInt()},${it.y.roundToInt()})"
+            }.orEmpty()
+            if (manual && now - lastDiagMs > 3_000L) {
+                lastDiagMs = now
+                EventHub.log("校准", "DEBUG",
+                    "$source 窗口节点 ${nodes.size} 个，7图标候选簇 ${clusters.size} 个（最大 ${clusters.firstOrNull()?.size ?: 0} 点），拟合点：$sample")
+                if (clusters.isNotEmpty()) {
+                    EventHub.log("校准/节点", "DEBUG", describeNodes(
+                        nodes.filter { n ->
+                            clusters.any { c -> c.any { p -> abs(p.x - n.center.x) < 2f && abs(p.y - n.center.y) < 2f } }
+                        }.take(14)))
+                }
             }
         }
-        // 屏幕常驻提示：让用户离开 App 后也能看到校准是否在进行、卡在哪一步
-        if (armed) {
-            lastStatus = when {
-                nodes.isEmpty() -> "校准中 · 第${attemptCount}次：$source 未读到窗口节点（无障碍${a11yNodes.size}/Shell${shellNodes.size}）"
-                points.size < 4 -> "校准中 · 第${attemptCount}次：$source 节点${nodes.size}，按钮候选${candidates.size}，拱形点${points.size}（不足4个）"
-                else -> "校准中 · 第${attemptCount}次：$source 取到${points.size}个拱形点，正在拟合圆弧…"
-            }
-            CalibrationBanner.show(lastStatus)
-        }
-        if (points.size < 4) return
-
-        val s = SettingsStore.get()
-        val fit = ArcLayout.fitWithTaskerPrior(points, GestureSide.LEFT, screenW, screenH, s)
-            ?: run {
-                val prior = ArcLayout.defaultGeometry(s, screenW, screenH)
-                val dev = points.map { p ->
-                    val dx = p.x - prior.cx; val dy = p.y - prior.cy
-                    abs(sqrt(dx.toDouble() * dx + dy.toDouble() * dy) - prior.radius).roundToInt()
+        if (best == null) {
+            if (manual) {
+                lastStatus = when {
+                    nodes.isEmpty() -> "校准中 · 第${attemptCount}次：$source 未读到窗口节点"
+                    clusters.isEmpty() -> "校准中 · 第${attemptCount}次：$source 节点${nodes.size}，未找到 7 图标规格的同尺寸节点簇"
+                    else -> "校准中 · 第${attemptCount}次：候选簇 ${clusters.size} 个（最大 ${clusters.first().size} 点），圆弧拟合未通过"
                 }
-                EventHub.log("校准", "WARN",
-                    "候选点偏离 Tasker 标定弧（${points.size} 个：$sample，径向偏差 ${dev.take(8)}px），等待下一次手势")
-                if (armed) {
-                    lastStatus = "校准中 · 第${attemptCount}次：${points.size}点偏离标定弧（偏差 ${dev.take(6)}px），继续等待"
-                    CalibrationBanner.show(lastStatus)
-                }
-                return
-            }
-        val old = ArcLayout.defaultGeometry(s, screenW, screenH)
-        if (!ArcLayout.isReasonableGeometry(fit.geometry, screenW, screenH)) {
-            val msg = "校准结果不合理（圆心(${fit.geometry.cx.roundToInt()},${fit.geometry.cy.roundToInt()}) " +
-                "半径${fit.geometry.radius.roundToInt()} 角度${fit.geometry.startAngle.roundToInt()}°~${fit.geometry.endAngle.roundToInt()}°），" +
-                "已保留原标定，请重新校准"
-            EventHub.log("校准", "WARN", msg)
-            if (armed) {
-                lastStatus = "校准中 · 第${attemptCount}次：$msg"
                 CalibrationBanner.show(lastStatus)
             }
             return
         }
-        s.arcCenterXRatio = fit.geometry.cx / screenW
-        s.arcCenterYRatio = fit.geometry.cy / screenH
-        s.arcRadiusRatio = fit.geometry.radius / screenW
-        s.arcStartAngle = fit.geometry.startAngle
-        s.arcEndAngle = fit.geometry.endAngle
-        s.calibrated = true
-        s.calibratedAtMs = System.currentTimeMillis()
-        s.calibratedNodeCount = fit.pointCount
-        SettingsStore.save()
-        // 已显示的是旧几何按钮：收起即可，避免预览窗口在离开手势后残留覆盖其它界面。
-        // 下次唤出手势由日志主链路按新几何正常显示。
-        if (OverlayController.isShowing) {
-            OverlayController.dismiss(immediate = true)
-            EventHub.log("校准", "INFO", "已收起旧几何按钮，下次唤出手势按校准结果绘制")
+        val fit = best.first
+        val geo = fit.geometry
+        val step = (geo.endAngle - geo.startAngle) / 6f
+        val detail = "$source ${fit.pointCount} 个系统图标节点：圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) " +
+            "半径 ${geo.radius.roundToInt()}px，角度 ${geo.startAngle.toString().take(5)}°~${geo.endAngle.toString().take(5)}°" +
+            "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
+
+        if (!manual) {
+            // 自动对齐：几何与当前一致时不重复写盘/重绘，避免每次唤出手势都闪动
+            val s = SettingsStore.get()
+            val old = ArcLayout.defaultGeometry(s, screenW, screenH)
+            val changed = abs(geo.cx - old.cx) > 3f || abs(geo.cy - old.cy) > 3f ||
+                abs(geo.radius - old.radius) > 4f ||
+                abs(geo.startAngle - old.startAngle) > 0.6f ||
+                abs(geo.endAngle - old.endAngle) > 0.6f
+            if (!changed) {
+                pendingAutoGeo = null
+                if (!s.calibrated || s.calibratedNodeCount != fit.pointCount) {
+                    s.calibrated = true
+                    s.calibratedAtMs = now
+                    s.calibratedNodeCount = fit.pointCount
+                    SettingsStore.save()
+                    EventHub.log("校准", "INFO", "自动对齐校验通过：$detail")
+                }
+                return
+            }
+            // 自动对齐只在节点足够多（>=5）时才允许改变几何，避免 4 个点的短弧拟合把参数带偏
+            if (fit.pointCount < 5) return
+            // 系统面板刚出现时图标可能还在动画中：未稳定前要求连续两次拟合一致才写回
+            val settled = now - panelShownAtMs >= 650L
+            val pending = pendingAutoGeo
+            if (!settled && (pending == null || !geometryClose(pending, geo))) {
+                pendingAutoGeo = geo
+                return
+            }
+            pendingAutoGeo = null
+            applyGeometry(fit, screenW, screenH)
+            EventHub.log("校准", "INFO", "自动对齐：$detail；已按新几何重绘")
+            OverlayController.refreshGeometry()
+            return
         }
-        val msg = "$source ${fit.mode}校准完成：${fit.pointCount} 个原生按钮，" +
-            "圆心 (${fit.geometry.cx.roundToInt()}, ${fit.geometry.cy.roundToInt()}) " +
-            "→ (${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)})，" +
-            "基准半径 ${fit.geometry.radius.roundToInt()}px → 比例 ${s.arcRadiusRatio.toString().take(7)}" +
-            "（原 ${old.radius.roundToInt()}px），角度 ${fit.geometry.startAngle.roundToInt()}°~${fit.geometry.endAngle.roundToInt()}°，" +
-            "最大偏差 ${fit.maxResidualPx.roundToInt()}px" +
-            if (fit.mode.startsWith("先验校验")) "（实测点不足以改进标定，几何参数保持不变）" else ""
-        EventHub.log("校准", "INFO", msg)
+
+        // 手动校准流程：写回并结束校准模式、回调与提示
+        val old = ArcLayout.defaultGeometry(SettingsStore.get(), screenW, screenH)
+        applyGeometry(fit, screenW, screenH)
+        if (OverlayController.isShowing) {
+            OverlayController.refreshGeometry()
+            EventHub.log("校准", "INFO", "已按新几何重绘，并收起旧几何按钮")
+        }
+        val msg = "$detail（原圆心 ${old.cx.roundToInt()},${old.cy.roundToInt()} 半径 ${old.radius.roundToInt()}px）"
+        EventHub.log("校准", "INFO", "校准完成：$msg")
         armed = false
+        samplingRun++
         lastStatus = msg
-        CalibrationBanner.show("✓ ${fit.mode}：${fit.pointCount}点 · 最大偏差 ${fit.maxResidualPx.roundToInt()}px · 下次唤出手势生效",
+        CalibrationBanner.show("✓ 实测对齐：${fit.pointCount} 点 · 残差 ${fit.maxResidualPx.roundToInt()}px · 已按新几何重绘",
             success = true, autoHideMs = 4_000L)
         val result = Result(true, msg, fit.pointCount)
         mainHandler.post {
@@ -306,56 +360,55 @@ object ArcCalibrator {
         return out
     }
 
-    /** 放宽后的几何筛选：只排除明显不是底部图标的节点 */
-    private fun candidateNodes(
-        nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float
-    ): List<NodeSample> {
-        val minPx = 16f * density
-        val maxPx = 220f * density
-        val out = ArrayList<NodeSample>()
-        for (n in nodes) {
-            if (n.w < minPx || n.h < minPx || n.w > maxPx || n.h > maxPx) continue
-            val ratio = n.w / n.h
-            if (ratio < 0.3f || ratio > 3.2f) continue
-            if (n.center.y < screenH * 0.35f || n.center.y > screenH * 0.99f) continue
-            if (n.center.x < 0f || n.center.x > screenW.toFloat()) continue
-            val minDist = 12f * density
-            if (out.any { sqrt((it.center.x - n.center.x).toDouble() * (it.center.x - n.center.x) +
-                    (it.center.y - n.center.y).toDouble() * (it.center.y - n.center.y)) < minDist }) continue
-            out.add(n)
-        }
-        return out
+    private fun isSystemUiPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("systemui") || p.contains("systemuitools") || p.contains("system_ui")
     }
 
-    /** 取一侧并按同尺寸聚类找六个原生按钮，镜像到左侧坐标 */
-    private fun pickArcPoints(
+    /**
+     * 从窗口节点里提取「底部拱形系统图标」候选簇：
+     * - 只保留接近正方形、尺寸在 24~72dp 的图标节点，排除页面文字/容器；
+     * - 优先使用 systemui / systemuitools 窗口里的节点，避免把前台页面图标误当成系统图标；
+     * - 按尺寸聚类（同尺寸的 7 个系统图标会在同一簇），中心去重后按簇大小降序返回。
+     * 注意：不能按屏幕中线把节点分成左右两侧——系统 7 图标靠中线一侧的 2~3 个会跨过中线，
+     * 旧实现因此只拿到 4 个点导致校准一直失败。这里返回整簇，由 fitSystemArc 按整体重心判断侧别。
+     */
+    private fun arcPointClusters(
         nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float
-    ): List<PointF> {
+    ): List<List<PointF>> {
         if (nodes.isEmpty()) return emptyList()
-        val left = nodes.filter { it.center.x < screenW * 0.5f }
-        val right = nodes.filter { it.center.x >= screenW * 0.5f }
-        val chosen = when {
-            left.size >= 6 && right.size >= 6 -> if (left.size >= right.size) GestureSide.LEFT else GestureSide.RIGHT
-            left.size >= right.size -> GestureSide.LEFT
-            else -> GestureSide.RIGHT
+        val minPx = 24f * density
+        val maxPx = 72f * density
+        val iconSized = nodes.filter { n ->
+            n.w in minPx..maxPx && n.h in minPx..maxPx &&
+                n.w / n.h in 0.62f..1.6f &&
+                n.center.y >= screenH * 0.35f && n.center.y <= screenH * 1.01f &&
+                n.center.x >= -20f && n.center.x <= screenW + 20f
         }
-        val mirrored = (if (chosen == GestureSide.LEFT) left else right).map { n ->
-            val x = if (chosen == GestureSide.RIGHT) screenW - n.center.x else n.center.x
-            NodeSample(PointF(x, n.center.y), n.w, n.h, n.cls, n.text, n.pkg)
-        }
-        // 原生六键尺寸一致：取尺寸最接近的最大簇，过滤其它图标
-        var bestCluster = ArrayList<NodeSample>()
-        for (seed in mirrored) {
-            val cluster = mirrored.filter {
-                abs(it.w - seed.w) <= maxOf(seed.w * 0.28f, 8f * density) &&
-                abs(it.h - seed.h) <= maxOf(seed.h * 0.28f, 8f * density)
+        if (iconSized.size < 4) return emptyList()
+        val sysUi = iconSized.filter { isSystemUiPackage(it.pkg) }
+        val pool = if (sysUi.size >= 4) sysUi else iconSized
+        val clusters = ArrayList<List<PointF>>()
+        val seen = HashSet<String>()
+        for (seed in pool) {
+            val tolW = maxOf(seed.w * 0.16f, 6f * density)
+            val tolH = maxOf(seed.h * 0.16f, 6f * density)
+            val group = pool.filter {
+                abs(it.w - seed.w) <= tolW && abs(it.h - seed.h) <= tolH
             }
-            if (cluster.size > bestCluster.size) bestCluster = ArrayList(cluster)
+            if (group.size < 4) continue
+            val pts = ArrayList<PointF>()
+            for (n in group.sortedBy { it.center.y }) {
+                val dup = pts.any {
+                    sqrt((it.x - n.center.x).toDouble() * (it.x - n.center.x) +
+                        (it.y - n.center.y).toDouble() * (it.y - n.center.y)) < 16.0
+                }
+                if (!dup) pts.add(n.center)
+            }
+            if (pts.size < 4) continue
+            val key = pts.joinToString(";") { "${it.x.roundToInt()},${it.y.roundToInt()}" }
+            if (seen.add(key)) clusters.add(pts)
         }
-        val pool = if (bestCluster.size in 4..14) bestCluster else mirrored
-        val lower = pool.filter { it.center.y >= screenH * 0.55f }
-        val selected = if (lower.size >= 4) lower else pool
-        // 不再按固定中心距离截断端点，全部交由圆拟合的离群点剔除处理
-        return selected.map { it.center }.sortedBy { it.y }
+        return clusters.sortedByDescending { it.size }.take(6)
     }
 }

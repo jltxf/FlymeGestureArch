@@ -49,6 +49,9 @@ object OverlayController {
         private set
     @Volatile var lastButtonDownMs = 0L
         private set
+    private var lastActions: List<QuickAction> = emptyList()
+    private var lastDetectedCenters: List<PointF>? = null
+    private var lastPreview = false
 
     fun registerFallbackService(service: AccessibilityService?) {
         fallbackService = service
@@ -102,6 +105,9 @@ object OverlayController {
                               detectedCenters: List<PointF>?, preview: Boolean = false) {
         val settings = SettingsStore.get()
         if (!settings.enabled) return
+        lastActions = actions
+        lastDetectedCenters = detectedCenters
+        lastPreview = preview
         val host = resolveHostSimple()
         if (host == null) {
             EventHub.log("悬浮窗", "ERROR",
@@ -204,6 +210,15 @@ object OverlayController {
             val list = if (slot.zone == ArcZone.INNER) inner else outer
             val action = list.getOrNull(slot.actionIndex) ?: return@mapNotNull null
             RenderItem(slot.center, action)
+        }
+    }
+
+    /** 几何参数自动更新后，已显示的增强按钮立即按新圆心/半径/角度重绘（不改变显隐状态机） */
+    fun refreshGeometry() {
+        runOnMain {
+            val side = lastSide ?: return@runOnMain
+            if (!isShowing) return@runOnMain
+            showInternal(App.appContext, side, lastActions, lastDetectedCenters, lastPreview)
         }
     }
 

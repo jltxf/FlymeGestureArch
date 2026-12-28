@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
 /**
  * 首次打开 App 的权限引导 + 拱形自动微调：
  * ① Shizuku 授权 → ② 悬浮窗权限 → ③ 启动日志监听 → ④ 无障碍（校准/回退，可跳过）
- * → ⑤ 要求唤起 Flyme 原生手势，读取六个原生按钮实际位置自动拟合圆心与外弧基准半径。
+ * → ⑤ 要求唤起 Flyme 原生手势，读取 7 个系统图标实际位置自动拟合圆心、半径与角度。
  *
  * 校准仅写几何参数，不改变 Tasker 三条日志判定主链路。
  */
@@ -62,7 +62,7 @@ object Onboarding {
         box.addView(AppUi.pageTitle(activity, "首次使用引导"))
         box.addView(card(activity, "权限与自动校准").apply {
             addView(label(activity,
-                "按顺序完成权限设置，随后唤出一次 Flyme 原生手势，本 App 会自动读取六个原生按钮的位置，微调拱形圆心与外弧基准半径。", 12f))
+                "按顺序完成权限设置，随后唤出一次 Flyme 原生手势，本 App 会自动读取 7 个系统图标的位置，校准拱形圆心、半径与角度并对齐同心圆。", 12f))
             addView(label(activity,
                 "手势出现/消失仍完全由 Tasker 三条日志规则判定；无障碍仅用于自动校准与可选回退绘制。", 12f))
         })
@@ -107,7 +107,7 @@ object Onboarding {
 
         // ④ 无障碍（推荐用于实时校准，可跳过）
         val s4 = stepCard(activity, 4, "开启无障碍（推荐，用于自动校准）",
-            "实时读取原生六键节点完成自动微调，同时作为悬浮窗权限之外的回退绘制通道；不想开启可跳过，改用 Shell 读取界面节点。")
+            "实时读取系统手势 7 个图标节点完成自动对齐，同时作为悬浮窗权限之外的回退绘制通道；不想开启可跳过，改用 Shell 读取界面节点。")
         s4.action.text = "开启无障碍"
         s4.action.setOnClickListener { activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         s4.extra?.text = "跳过"
@@ -116,14 +116,14 @@ object Onboarding {
 
         // ⑤ 唤起系统手势并自动微调
         val s5 = stepCard(activity, 5, "唤起系统手势，自动微调拱形",
-            "从屏幕左下/右下角滑出 Flyme 原生手势（六个快捷按钮），保持不动，本 App 将自动拟合圆心与外弧基准半径。")
+            "从屏幕左下/右下角滑出 Flyme 原生手势（7 个系统图标），保持不动，本 App 将自动拟合圆心、半径与角度。")
         s5.action.text = "开启持续校准"
         s5.action.setOnClickListener { startCalibration(activity) }
         s5.extra?.text = "使用默认参数"
         s5.extra?.setOnClickListener {
             ArcCalibrator.cancel()
             calibrationOk = true
-            calibrationMessage = "已保留默认参数（Tasker 六点标定），可随时在「拱形与按钮」页重新校准"
+            calibrationMessage = "已保留当前几何参数（唤出系统手势时会自动对齐），也可在「拱形与按钮」页重新校准"
             refresh()
         }
         steps.add(s5); box.addView(s5.card)
@@ -194,7 +194,7 @@ object Onboarding {
 
     fun startCalibration(activity: Activity) {
         calibrationOk = false
-        calibrationMessage = "校准中：请从屏幕左下/右下角唤出 Flyme 原生手势，保持六个按钮不动（持续尝试，不会超时）…"
+        calibrationMessage = "校准中：请从屏幕左下/右下角唤出 Flyme 原生手势，保持七个图标不动（持续尝试，不会超时）…"
         refresh()
         ArcCalibrator.start { result ->
             calibrationOk = result.ok
@@ -242,7 +242,7 @@ object Onboarding {
             append("圆心比例：(${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)})\n")
             append("外弧基准半径：${geo.radius.roundToInt()}px（屏宽比例 ${s.arcRadiusRatio.toString().take(7)}）\n")
             append("角度：${geo.startAngle.roundToInt()}° ~ ${geo.endAngle.roundToInt()}°\n")
-            append("状态：${if (s.calibrated) "已自动微调（${s.calibratedNodeCount} 个原生按钮）" else "Tasker 默认六点标定"}")
+            append("状态：${if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）"}")
         }
         finishButton?.text = if (shizukuOk && overlayOk && monitorOk && (step5Ok || !ArcCalibrator.isPending))
             "完成引导，开始使用" else "跳过剩余引导，进入主界面"

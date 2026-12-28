@@ -20,6 +20,7 @@ object SettingsStore {
     private const val KEY_ICON_SIZE_MIGRATED = "icon_size_v6"
     private const val KEY_COLUMNS_MIGRATED = "three_columns_v8"
     private const val KEY_FIRST_RING_SEVEN = "first_ring_seven_v9"
+    private const val KEY_GEOMETRY_V10 = "geometry_v10"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
@@ -103,6 +104,25 @@ object SettingsStore {
             save(cached)
             EventHub.log("设置", "INFO",
                 "三列同心圆布局：第 3 列 ${cached.innerButtons.size}/3 个，第 1 列各环 ${caps.drop(1).joinToString("+")} 个槽位（退回 $movedBack 个图标）")
+        }
+        // V10：旧默认几何沿用 1080x2340 的 Tasker 六点标定（圆心在屏幕内、半径 0.624W、跨度 69°），
+        // 在 1368x3192 真机上系统 7 图标实测为「以屏幕左下/右下角为圆心、半径 0.62W、-81°~-9° 每 12° 一个」，
+        // 旧参数会让辅助图标整体偏移并与系统图标重叠；这里重置为实测规格，唤出手势时仍会自动用节点实测覆盖。
+        if (!prefs.getBoolean(KEY_GEOMETRY_V10, false)) {
+            cached.arcRadiusRatio = 0.62f
+            cached.arcCenterXRatio = 0.0f
+            cached.arcCenterYRatio = 1.0f
+            cached.arcStartAngle = -81.0f
+            cached.arcEndAngle = -9.0f
+            cached.arcOffsetDp = 0f
+            cached.dualArcGapRings = 1.0f
+            cached.calibrated = false
+            cached.calibratedNodeCount = 0
+            prefs.edit().putBoolean(KEY_GEOMETRY_V10, true).apply()
+            save(cached)
+            EventHub.log("设置", "INFO",
+                "几何基准已更新为系统实测规格（圆心=屏幕左下角、半径 0.62W、角度 -81°~-9° 每 12° 一个），" +
+                    "唤出系统手势时会自动读取节点继续对齐")
         }
         // V9：旧版按 50dp 图标格算容量，真机 density=4 时首环只放得下 5 个。
         // 现在首环固定 7 个并与系统 7 个图标径向对齐，覆盖安装时补齐不足的默认动作，
