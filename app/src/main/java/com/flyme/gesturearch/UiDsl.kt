@@ -42,25 +42,25 @@ internal fun sectionTitle(ctx: Context, text: String) = TextView(ctx).apply {
     setPadding(0, dp(ctx, 12f), 0, dp(ctx, 6f))
 }
 
-/** 胶囊按钮（对齐 GestureEVO 的「用户应用 / 系统应用」筛选片与操作按钮） */
-internal fun primaryButton(ctx: Context, text: String, onClick: () -> Unit) = Button(ctx).apply {
-    this.text = text
-    textSize = 12f
-    isAllCaps = false
-    isSingleLine = false
-    maxLines = 2
-    ellipsize = android.text.TextUtils.TruncateAt.END
-    gravity = Gravity.CENTER
-    setTextColor(AppUi.ACCENT)
-    background = AppUi.rounded(ctx, AppUi.FILL, AppUi.PILL_RADIUS)
-    minWidth = 0; minimumWidth = 0
-    minHeight = dp(ctx, 44f); minimumHeight = dp(ctx, 44f)
-    setPadding(dp(ctx, 8f), dp(ctx, 6f), dp(ctx, 8f), dp(ctx, 6f))
-    setOnClickListener { onClick() }
-    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-        setMargins(dp(ctx, 4f), dp(ctx, 5f), dp(ctx, 4f), dp(ctx, 5f))
+/** 胶囊按钮：现代圆角 + 水波纹 + 轻阴影（用于并排操作按钮） */
+internal fun primaryButton(ctx: Context, text: String, onClick: () -> Unit): Button =
+    AppUi.pillButton(ctx, text, heightDp = 46f, textSize = 12.5f, onClick = onClick).apply {
+        isSingleLine = false
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(ctx, 10f), dp(ctx, 6f), dp(ctx, 10f), dp(ctx, 6f))
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(ctx, 4f), dp(ctx, 5f), dp(ctx, 4f), dp(ctx, 5f))
+        }
     }
-}
+
+/** 通栏现代胶囊按钮（强调实心） */
+internal fun accentButton(ctx: Context, text: String, onClick: () -> Unit): Button =
+    AppUi.pillButton(ctx, text, filled = true, heightDp = 48f, textSize = 14f, onClick = onClick).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(ctx, 6f), 0, dp(ctx, 6f)) }
+    }
 
 /** 圆角描边输入框（对齐 GestureEVO「选择应用」的搜索框） */
 internal fun editText(ctx: Context, value: String, hint: String = "", singleLine: Boolean = true) =

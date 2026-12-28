@@ -58,13 +58,7 @@ object ActionSetupPages {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(activity, 22f))
-            addView(Button(activity).apply {
-                text = "←"; textSize = 22f; setTextColor(ACCENT)
-                background = null
-                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                setPadding(0, 0, dp(activity, 16f), 0)
-                setOnClickListener { activity.closeCustomPage() }
-            })
+            addView(AppUi.circleButton(activity, 40f, CARD, "←", ACCENT) { activity.closeCustomPage() })
         })
         box.addView(AppUi.pageTitle(activity, title))
         val scroll = ScrollView(activity).apply { setBackgroundColor(BG); addView(box) }
@@ -87,17 +81,10 @@ object ActionSetupPages {
         }
 
     private fun softButton(activity: MainActivity, text: String, onClick: () -> Unit): Button =
-        Button(activity).apply {
-            this.text = text
-            textSize = 14f
-            isAllCaps = false
-            setTextColor(ACCENT)
-            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+        AppUi.pillButton(activity, text, heightDp = 48f, textSize = 14f, onClick = onClick).apply {
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46f)
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, dp(activity, 6f), 0, dp(activity, 6f)) }
-            setOnClickListener { onClick() }
         }
 
     private fun hint(activity: MainActivity, text: String): TextView =
@@ -261,12 +248,20 @@ object ActionSetupPages {
             fun small(text: String, color: Int, onClick: () -> Unit) {
                 buttons.addView(Button(activity).apply {
                     this.text = text
-                    textSize = 12f
+                    textSize = 11.5f
+                    isAllCaps = false
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    setTypeface(null, android.graphics.Typeface.BOLD)
                     setTextColor(color)
                     minWidth = 0; minimumWidth = 0
                     minHeight = 0; minimumHeight = 0
                     setPadding(0, 0, 0, 0)
-                    background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+                    background = AppUi.rippleRounded(activity,
+                        if (color == AppUi.DANGER) android.graphics.Color.rgb(251, 232, 228) else AppUi.FILL,
+                        AppUi.PILL_RADIUS, 1f, android.graphics.Color.rgb(240, 205, 198))
+                    stateListAnimator = null
+                    elevation = dp(activity, 1f).toFloat()
                     layoutParams = LinearLayout.LayoutParams(dp(activity, 56f), dp(activity, 34f)).apply {
                         setMargins(0, 0, dp(activity, 8f), 0)
                     }
@@ -460,18 +455,13 @@ object ActionSetupPages {
                 }
             })
             if (!create && index < list.size) {
-                box.addView(Button(activity).apply {
-                    text = "删除"; textSize = 14f; setTextColor(AppUi.DANGER)
-                    isAllCaps = false
-                    background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
-                    minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+                box.addView(AppUi.pillButton(activity, "删除", danger = true, heightDp = 48f, textSize = 14f) {
+                    list.removeAt(index)
+                    SettingsStore.save(); openZoneManager(activity, side, zone)
+                }.apply {
                     layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 46f)
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { setMargins(0, dp(activity, 6f), 0, dp(activity, 6f)) }
-                    setOnClickListener {
-                        list.removeAt(index)
-                        SettingsStore.save(); openZoneManager(activity, side, zone)
-                    }
                 })
             }
         }
@@ -713,13 +703,7 @@ object ActionSetupPages {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(activity, 12f))
-            addView(Button(activity).apply {
-                text = "←"; textSize = 22f; setTextColor(ACCENT)
-                background = null
-                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                setPadding(0, 0, dp(activity, 16f), 0)
-                setOnClickListener { onCancel() }
-            })
+            addView(AppUi.circleButton(activity, 40f, CARD, "←", ACCENT) { onCancel() })
         })
         root.addView(AppUi.pageTitle(activity, "选择应用"))
 
@@ -762,18 +746,18 @@ object ActionSetupPages {
         fun paintChips() {
             userChip.text = if (systemOnly) "用户应用" else "✓  用户应用"
             sysChip.text = if (systemOnly) "✓  系统应用" else "系统应用"
-            userChip.background = AppUi.rounded(activity,
+            userChip.background = AppUi.rippleRounded(activity,
                 if (systemOnly) AppUi.ITEM else AppUi.FILL, AppUi.PILL_RADIUS,
-                if (systemOnly) 1f else 0f, AppUi.STROKE)
-            sysChip.background = AppUi.rounded(activity,
+                if (systemOnly) 1f else 0f, AppUi.BORDER)
+            sysChip.background = AppUi.rippleRounded(activity,
                 if (systemOnly) AppUi.FILL else AppUi.ITEM, AppUi.PILL_RADIUS,
-                if (systemOnly) 0f else 1f, AppUi.STROKE)
+                if (systemOnly) 0f else 1f, AppUi.BORDER)
             userChip.setTextColor(ACCENT); sysChip.setTextColor(TEXT)
             multiChip?.let {
                 it.text = if (multiMode) "✓ 多选" else "多选"
-                it.background = AppUi.rounded(activity,
+                it.background = AppUi.rippleRounded(activity,
                     if (multiMode) AppUi.FILL else AppUi.ITEM, AppUi.PILL_RADIUS,
-                    if (multiMode) 0f else 1f, AppUi.STROKE)
+                    if (multiMode) 0f else 1f, AppUi.BORDER)
                 it.setTextColor(if (multiMode) ACCENT else TEXT)
             }
         }
@@ -901,22 +885,18 @@ object ActionSetupPages {
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val selectAllBtn = Button(activity).apply {
-            text = "全选"
-            textSize = 13f; isAllCaps = false; setTextColor(ACCENT)
-            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
-            minWidth = 0; minimumWidth = dp(activity, 64f); minHeight = 0; minimumHeight = 0
-            setPadding(0, 0, 0, 0)
+        val selectAllBtn = AppUi.pillButton(activity, "全选", heightDp = 42f, textSize = 13f) {}.apply {
+            minimumWidth = dp(activity, 64f)
+            minWidth = dp(activity, 64f)
+            setPadding(dp(activity, 12f), 0, dp(activity, 12f), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 42f)
             ).apply { setMargins(0, 0, dp(activity, 8f), 0) }
         }
-        val confirmBtn = Button(activity).apply {
-            textSize = 14f; isAllCaps = false; setTextColor(AppUi.WHITE)
-            background = AppUi.rounded(activity, ACCENT, AppUi.PILL_RADIUS)
-            minWidth = 0; minimumWidth = dp(activity, 104f)
-            minHeight = 0; minimumHeight = 0
-            setPadding(dp(activity, 14f), 0, dp(activity, 14f), 0)
+        val confirmBtn = AppUi.pillButton(activity, "✓ 添加", filled = true, heightDp = 42f, textSize = 14f) {}.apply {
+            minimumWidth = dp(activity, 104f)
+            minWidth = dp(activity, 104f)
+            setPadding(dp(activity, 16f), 0, dp(activity, 16f), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(activity, 42f)
             )

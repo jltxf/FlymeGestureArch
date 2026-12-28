@@ -197,21 +197,15 @@ class MainActivity : Activity() {
         val tabs = arrayOf("轮盘组", "设置")
         tabs.forEachIndexed { idx, name ->
             val selected = idx == currentTab
-            val btn = Button(this).apply {
-                text = if (selected) "✓  $name" else name
-                textSize = 14f
-                isAllCaps = false
-                setTextColor(if (selected) AppUi.WHITE else AppUi.ACCENT)
-                background = AppUi.rounded(this@MainActivity,
-                    if (selected) AppUi.ACCENT else AppUi.FIELD, AppUi.PILL_RADIUS,
-                    if (selected) 0f else 1f, AppUi.STROKE)
-                minWidth = 0; minimumWidth = 0
-                minHeight = 0; minimumHeight = 0
-                setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
-                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 48f), 1f).apply {
+            val btn = AppUi.pillButton(this@MainActivity,
+                if (selected) "✓  $name" else name,
+                filled = selected, heightDp = 50f, textSize = 14.5f) {
+                if (idx != currentTab) switchTab(idx)
+            }.apply {
+                setPadding(dp(this@MainActivity, 6f), 0, dp(this@MainActivity, 6f), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 50f), 1f).apply {
                     setMargins(dp(this@MainActivity, 6f), 0, dp(this@MainActivity, 6f), 0)
                 }
-                setOnClickListener { if (idx != currentTab) switchTab(idx) }
             }
             bottomBar.addView(btn)
         }
@@ -255,26 +249,18 @@ class MainActivity : Activity() {
         val names = arrayOf("权限与状态", "日志规则", "实时日志")
         names.forEachIndexed { idx, name ->
             val selected = idx == settingsTab
-            subBar.addView(Button(this).apply {
-                text = if (selected) "✓  $name" else name
-                textSize = 12f
-                isAllCaps = false
-                setTextColor(if (selected) AppUi.WHITE else AppUi.ACCENT)
-                background = AppUi.rounded(this@MainActivity,
-                    if (selected) AppUi.ACCENT else AppUi.FIELD, AppUi.PILL_RADIUS,
-                    if (selected) 0f else 1f, AppUi.STROKE)
-                minWidth = 0; minimumWidth = 0
-                minHeight = 0; minimumHeight = 0
+            subBar.addView(AppUi.pillButton(this@MainActivity,
+                if (selected) "✓  $name" else name,
+                filled = selected, heightDp = 42f, textSize = 12.5f) {
+                if (settingsTab != idx) {
+                    settingsTab = idx
+                    switchTab(1)
+                }
+            }.apply {
                 setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
-                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 44f), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 42f), 1f).apply {
                     setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f),
                         dp(this@MainActivity, 10f))
-                }
-                setOnClickListener {
-                    if (settingsTab != idx) {
-                        settingsTab = idx
-                        switchTab(1)
-                    }
                 }
             })
         }

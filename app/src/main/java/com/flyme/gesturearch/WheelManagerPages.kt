@@ -42,12 +42,7 @@ object WheelManagerPages {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(activity, 22f))
-            addView(Button(activity).apply {
-                text = "←"; textSize = 22f; setTextColor(ACCENT); background = null
-                minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-                setPadding(0, 0, dp(activity, 16f), 0)
-                setOnClickListener { onBack() }
-            })
+            addView(AppUi.circleButton(activity, 40f, CARD, "←", ACCENT) { onBack() })
         })
         box.addView(TextView(activity).apply {
             text = title
@@ -165,11 +160,27 @@ object WheelManagerPages {
     fun appendHomeContent(activity: MainActivity, box: LinearLayout) {
         val s = SettingsStore.get()
 
-        box.addView(navCard(activity, "轮盘组",
-            "你可以创建多个轮盘组，其中每个轮盘组的数据都是独立的，你可以通过下面的卡片分别设置其内容，然后通过不同的手势调用不同的轮盘组") {
-            infoPage(activity, "轮盘组",
-                "当前使用「默认」轮盘组：左右侧系统手势、所有前台应用统一使用同一套图标，只按侧别镜像位置。\n\n以系统第 4 个图标所在射线为同心圆对齐基点：第 3 列 ${s.innerButtons.size} 个 · 第 2 列为系统 7 个图标 · 第 1 列 ${s.outerButtons.size} 个（首环 7 个，铺满扩到 9、11…）。")
-        })
+        // 「轮盘组」说明直接内嵌显示，不再跳转二级说明页
+        val groupCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 18f, activity)
+            setPadding(dp(activity, 20f), dp(activity, 16f), dp(activity, 20f), dp(activity, 16f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
+            addView(TextView(activity).apply {
+                text = "轮盘组"; textSize = 20f; setTextColor(TEXT)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(activity, 6f))
+            })
+            addView(TextView(activity).apply {
+                text = "当前使用「默认」轮盘组：左右侧系统手势、所有前台应用统一使用同一套图标，只按侧别镜像位置。\n\n" +
+                    "以系统第 4 个图标所在射线为同心圆对齐基点：第 3 列 ${s.innerButtons.size} 个 · 第 2 列为系统 7 个图标 · 第 1 列 ${s.outerButtons.size} 个（首环 7 个，铺满扩到 9、11…）。"
+                textSize = 13.5f; setTextColor(SUB)
+                setLineSpacing(2f, 1.25f)
+            })
+        }
+        box.addView(groupCard)
 
         // 顶部主开关与校准：放在「轮盘组」一栏下方
         val toggleCard = LinearLayout(activity).apply {
@@ -201,23 +212,10 @@ object WheelManagerPages {
                 }
             } else {
                 ArcCalibrator.cancel()
-                Toast.makeText(activity, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
+                Toast.makeText(activity, "已关闭校准", Toast.LENGTH_SHORT).show()
             }
         }
         toggleCard.addView(calibrateSwitch)
-        lateinit var stopSwitch: android.widget.Switch
-        stopSwitch = checkBox(activity, "停止校准", false) { checked ->
-            if (suppressSwitch) return@checkBox
-            if (checked) {
-                suppressSwitch = true
-                stopSwitch.isChecked = false
-                suppressSwitch = false
-                calibrateSwitch.isChecked = false
-                ArcCalibrator.cancel()
-                Toast.makeText(activity, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
-            }
-        }
-        toggleCard.addView(stopSwitch)
         box.addView(toggleCard)
 
         box.addView(navCard(activity, "轮盘预览",
@@ -270,21 +268,6 @@ object WheelManagerPages {
             arrow.text = if (show) "⌃" else "⌄"
         }
         box.addView(settingsCard)
-
-        val footer = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(activity, 22f), 0, 0)
-        }
-        var nextSide = GestureSide.LEFT
-        footer.addView(circle(activity, 72f, Color.WHITE, "⇅", ACCENT) {
-            GestureCoordinator.previewSide(nextSide)
-            nextSide = nextSide.opposite()
-        })
-        footer.addView(circle(activity, 72f, TEAL, "✓", Color.WHITE) {
-            OverlayController.dismiss()
-        })
-        box.addView(footer)
     }
 
     /** 编辑轮盘内容：先选一级/二级轮盘，再进入增删排序界面 */
@@ -300,15 +283,17 @@ object WheelManagerPages {
             "系统图标弧外侧，首环固定 7 个并与系统 7 个图标径向对齐；超过 7 个自动扩到下一环且容量递增：${limits.drop(1).joinToString(" + ")}；已添加 ${s.outerButtons.size} / ${limits.drop(1).sum()} 个") {
             ActionSetupPages.openZoneManager(activity, GestureSide.LEFT, ArcZone.OUTER)
         })
-        box.addView(row(activity,
-            primaryButton(activity, "清空全部图标") {
-                s.innerButtons.clear()
-                s.outerButtons.clear()
-                SettingsStore.save()
-                Toast.makeText(activity, "已清空全部图标", Toast.LENGTH_SHORT).show()
-                openContent(activity)
-            }
-        ))
+        val clearBtn = AppUi.pillButton(activity, "清空全部图标", danger = true, heightDp = 48f, textSize = 14f) {
+            s.innerButtons.clear()
+            s.outerButtons.clear()
+            SettingsStore.save()
+            Toast.makeText(activity, "已清空全部图标", Toast.LENGTH_SHORT).show()
+            openContent(activity)
+        }
+        clearBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { setMargins(0, dp(activity, 8f), 0, 0) }
+        box.addView(clearBtn)
         box.addView(finishBar(activity))
         activity.showCustomPage(scroll)
     }

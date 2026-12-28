@@ -74,10 +74,67 @@ internal object AppUi {
         seek.progressBackgroundTintList = ColorStateList.valueOf(ITEM)
     }
 
-    /** 底部/页面内的圆形操作钮（＋ / ✓ / ⇅ / ←） */
+    /** 现代风格水波纹圆角背景：底色 + 涟漪 + 可选描边 */
+    fun rippleRounded(ctx: Context, color: Int, radiusDp: Float, strokeDp: Float = 0f,
+                      strokeColor: Int = BORDER,
+                      rippleColor: Int = Color.argb(46, 90, 40, 34)):
+            android.graphics.drawable.RippleDrawable {
+        val content = rounded(ctx, color, radiusDp, strokeDp, strokeColor)
+        val mask = rounded(ctx, Color.WHITE, radiusDp)
+        return android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(rippleColor), content, mask
+        )
+    }
+
+    /**
+     * 现代胶囊按钮：统一大圆角、水波纹、轻阴影、居中粗体文字。
+     * filled=true 为强调实心按钮（白字），danger=true 为危险浅底红字，否则为浅粉底强调字。
+     */
+    fun pillButton(ctx: Context, text: String, filled: Boolean = false, danger: Boolean = false,
+                   heightDp: Float = 46f, textSize: Float = 13.5f,
+                   onClick: () -> Unit): android.widget.Button = android.widget.Button(ctx).apply {
+        this.text = text
+        this.textSize = textSize
+        isAllCaps = false
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(when {
+            filled -> WHITE
+            danger -> DANGER
+            else -> ACCENT
+        })
+        background = rippleRounded(
+            ctx,
+            when {
+                filled -> ACCENT
+                danger -> Color.rgb(251, 232, 228)
+                else -> FILL
+            },
+            PILL_RADIUS,
+            if (filled) 0f else 1f,
+            when {
+                filled -> ACCENT
+                danger -> Color.rgb(232, 188, 182)
+                else -> Color.rgb(240, 205, 198)
+            }
+        )
+        stateListAnimator = null
+        elevation = dp(ctx, if (filled) 2f else 1f).toFloat()
+        minWidth = 0; minimumWidth = 0
+        minHeight = dp(ctx, heightDp); minimumHeight = dp(ctx, heightDp)
+        setPadding(dp(ctx, 16f), 0, dp(ctx, 16f), 0)
+        setOnClickListener { onClick() }
+    }
+
+    /** 底部/页面内的圆形操作钮（＋ / ✓ / ⇅ / ←），同样带水波纹与轻阴影 */
     fun circleButton(ctx: Context, sizeDp: Float, bg: Int, content: String,
                       color: Int, onClick: () -> Unit) = android.widget.FrameLayout(ctx).apply {
-        background = oval(bg)
+        background = android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(Color.argb(40, 90, 40, 34)), oval(bg), oval(Color.WHITE)
+        )
+        stateListAnimator = null
+        elevation = dp(ctx, 3f).toFloat()
         layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp)).apply {
             setMargins(dp(ctx, 8f), 0, dp(ctx, 8f), 0)
         }
@@ -86,6 +143,7 @@ internal object AppUi {
             textSize = sizeDp * 0.34f
             setTextColor(color)
             gravity = Gravity.CENTER
+            includeFontPadding = false
         }, android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER
         ))

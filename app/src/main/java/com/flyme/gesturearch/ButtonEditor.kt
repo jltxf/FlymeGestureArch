@@ -98,14 +98,15 @@ object ButtonEditor {
                     setLineSpacing(2f, 1.15f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                val editBtn = Button(context).apply { text = "编辑"; textSize = 11f; minimumWidth = 0; minWidth = 0 }
-                val upBtn = Button(context).apply { text = "↑"; textSize = 11f; minimumWidth = 0; minWidth = 0 }
-                val downBtn = Button(context).apply { text = "↓"; textSize = 11f; minimumWidth = 0; minWidth = 0 }
-                val delBtn = Button(context).apply { text = "✕"; textSize = 11f; minimumWidth = 0; minWidth = 0 }
+                val editBtn = AppUi.pillButton(context, "编辑", heightDp = 32f, textSize = 11f) {}
+                val upBtn = AppUi.pillButton(context, "↑", heightDp = 32f, textSize = 11f) {}
+                val downBtn = AppUi.pillButton(context, "↓", heightDp = 32f, textSize = 11f) {}
+                val delBtn = AppUi.pillButton(context, "✕", danger = true, heightDp = 32f, textSize = 11f) {}
                 listOf(editBtn, upBtn, downBtn, delBtn).forEach {
+                    it.setPadding(0, 0, 0, 0)
                     it.layoutParams = LinearLayout.LayoutParams(
                         dp(context, 40f), dp(context, 32f)
-                    )
+                    ).apply { setMargins(dp(context, 2f), 0, dp(context, 2f), 0) }
                 }
                 editBtn.setOnClickListener {
                     edit(context, action.copyAction(), "编辑 ${action.label}（第 ${idx + 1} 位）") { saved ->
@@ -138,16 +139,13 @@ object ButtonEditor {
                 itemRow.addView(delBtn)
                 itemsBox.addView(itemRow)
             }
-            val addBtn = Button(context).apply {
-                text = "＋ 添加按钮（当前 ${list.size} 个）"
-                textSize = 12f
-                setOnClickListener {
-                    edit(context, QuickAction(), "新增快捷按钮") { saved ->
-                        list.add(saved)
-                        SettingsStore.save()
-                        refresh()
-                        onChanged()
-                    }
+            val addBtn = AppUi.pillButton(context, "＋ 添加按钮（当前 ${list.size} 个）",
+                heightDp = 44f, textSize = 13f) {
+                edit(context, QuickAction(), "新增快捷按钮") { saved ->
+                    list.add(saved)
+                    SettingsStore.save()
+                    refresh()
+                    onChanged()
                 }
             }
             itemsBox.addView(addBtn)
