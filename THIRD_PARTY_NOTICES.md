@@ -1,6 +1,8 @@
 # 第三方组件与引用声明 / Third-Party Notices
 
-本项目（FlymeGestureArch）在设计与实现过程中参考了以下开源项目，特此致谢并保留其版权与许可声明。
+本项目（FlymeGestureArch）本身以 GNU GPL-3.0-only 发布，许可证全文见 [LICENSE](LICENSE)。
+
+本项目在设计与实现过程中参考了以下开源项目，特此致谢并保留其版权与许可声明。
 
 ## GestureEVO
 

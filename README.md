@@ -19,6 +19,23 @@ export ANDROID_HOME=/path/to/android-sdk
 
 调试包输出在 `app/build/outputs/apk/debug/app-debug.apk`，包名 `com.flyme.gesturearch.debug`，可与其他版本共存。
 
+## 许可
+
+本项目以 **GNU General Public License v3.0 only（GPL-3.0-only）** 发布，许可证全文见 [LICENSE](LICENSE)。
+
+```
+Copyright (C) 2026 FlymeGestureArch contributors
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation, version 3 of the License only (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+General Public License for more details.
+```
+
 ## 引用与致谢
 
 本项目的**界面视觉风格与交互流程**（淡粉大圆角卡片式页面、胶囊按钮、动作选择页、选择应用页、轮盘组管理等）参考自：
