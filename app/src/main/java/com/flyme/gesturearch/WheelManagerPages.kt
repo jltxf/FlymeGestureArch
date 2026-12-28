@@ -82,7 +82,9 @@ object WheelManagerPages {
             setOnClickListener { onClick() }
         }
 
-    private fun settingRow(activity: MainActivity, title: String, desc: String, onClick: () -> Unit): LinearLayout =
+    private fun settingRow(activity: MainActivity, title: String, desc: String,
+                           onLongClick: (() -> Unit)? = null,
+                           onClick: () -> Unit): LinearLayout =
         LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -104,6 +106,7 @@ object WheelManagerPages {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(activity).apply { text = "›"; textSize = 24f; setTextColor(ACCENT) })
             setOnClickListener { onClick() }
+            if (onLongClick != null) setOnLongClickListener { onLongClick(); true }
         }
 
     private fun circle(activity: MainActivity, sizeDp: Float, bg: Int, content: String,
@@ -137,7 +140,7 @@ object WheelManagerPages {
             })
         })
         rows.forEach { (name, action) ->
-            box.addView(settingRow(activity, name, "点击立即执行", action))
+            box.addView(settingRow(activity, name, "点击立即执行", onClick = action))
         }
         box.addView(finishBar(activity))
         activity.showCustomPage(scroll)
@@ -254,8 +257,9 @@ object WheelManagerPages {
         })
         val inner = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(settingRow(activity, "编辑轮盘内容",
-            "进入轮盘编辑界面，增删图标、调整顺序与清空全部图标") {
-            openContent(activity)
+            "点击进入可视化轮盘编辑（＋号添加图标），长按进入列表管理排序与清空",
+            onLongClick = { openContent(activity) }) {
+            WheelVisualEditor.open(activity)
         })
         inner.addView(settingRow(activity, "杂项设置",
             "主开关与轮盘组几何、绘制通道、动画、点击空白与取消系统手势方式等") {

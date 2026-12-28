@@ -93,8 +93,15 @@ object ActionSetupPages {
             setPadding(0, dp(activity, 4f), 0, 0)
         }
 
-    /** 批量添加目标：把多选的应用一次性追加到指定列 */
-    private class BatchTarget(val side: GestureSide, val zone: ArcZone)
+    /** 批量添加目标：按「先填第 3 列，第 3 列满后再填第 1 列」的规则追加，完成后执行 onDone */
+    private class BatchTarget(val side: GestureSide, val onDone: () -> Unit)
+
+    /** 动作对应的应用包名（优先使用应用图标包名，其次把形如包名的参数视为包名） */
+    private fun actionPackage(a: QuickAction): String {
+        if (a.iconPackage.isNotBlank()) return a.iconPackage
+        val v = a.value.trim()
+        return if (v.contains('.') && !v.startsWith("http") && !v.contains(" ")) v else ""
+    }
 
     /** 应用条目：标签在后台线程解析一次并缓存，列表滚动/搜索时不再反复查询 PackageManager */
     private data class AppEntry(
@@ -153,7 +160,10 @@ object ActionSetupPages {
         }
     }
 
-    /** 多选批量添加：按当前动作类型把选中应用追加到目标列，超出容量自动截断 */
+    /**
+     * 多选批量添加：先填充第 3 列（内侧环），第 3 列满了再填充第 1 列（外侧环，首环 7 个后自动外扩），
+     * 两列都满后剩余应用跳过。
+     */
     private fun batchAddActions(
         activity: MainActivity,
         target: BatchTarget,
@@ -161,32 +171,39 @@ object ActionSetupPages {
         picks: List<Pair<String, String>>
     ) {
         val settings = SettingsStore.get()
-        val list = settings.buttonsFor(target.side, target.zone)
-        val limit = zoneLimit(activity, target.zone)
-        var added = 0
+        val inner = settings.buttonsFor(target.side, ArcZone.INNER)
+        val outer = settings.buttonsFor(target.side, ArcZone.OUTER)
+        val innerLimit = zoneLimit(activity, ArcZone.INNER)
+        val outerLimit = zoneLimit(activity, ArcZone.OUTER)
+        var addedInner = 0
+        var addedOuter = 0
         var skipped = 0
         for ((pkg, label) in picks) {
-            if (list.size >= limit) { skipped++; continue }
-            list.add(QuickAction(
+            val action = QuickAction(
                 label = label,
                 icon = "📱",
                 type = type,
                 value = pkg,
                 iconPackage = pkg
-            ))
-            added++
+            )
+            when {
+                inner.size < innerLimit -> { inner.add(action); addedInner++ }
+                outer.size < outerLimit -> { outer.add(action); addedOuter++ }
+                else -> skipped++
+            }
         }
+        val added = addedInner + addedOuter
         SettingsStore.save()
         EventHub.log("动作", "INFO",
-            "批量添加 $added 个图标到${target.zone.display}（${type.display}）" +
-                if (skipped > 0) "，超出上限跳过 $skipped 个" else "")
+            "批量添加 $added 个图标（${type.display}）：第 3 列 +$addedInner，第 1 列 +$addedOuter" +
+                if (skipped > 0) "，超出容量跳过 $skipped 个" else "")
         val msg = when {
-            added == 0 -> "已达到上限 $limit 个，未添加图标"
-            skipped > 0 -> "已添加 $added 个图标，超出上限跳过 $skipped 个"
-            else -> "已添加 $added 个图标"
+            added == 0 -> "轮盘已满，未添加图标"
+            skipped > 0 -> "已添加 $added 个（第3列 $addedInner / 第1列 $addedOuter），超出容量跳过 $skipped 个"
+            else -> "已添加 $added 个（第3列 $addedInner / 第1列 $addedOuter）"
         }
-        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-        openZoneManager(activity, target.side, target.zone)
+        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+        target.onDone()
     }
 
     /** 区域管理页：列出当前区域的图标，支持编辑/删除/排序/新增 */
@@ -294,11 +311,11 @@ object ActionSetupPages {
             if (list.size < limit) openActionSetup(activity, side, zone, list.size, true)
             else Toast.makeText(activity, "该轮盘组已达上限 $limit 个图标", Toast.LENGTH_SHORT).show()
         })
-        box.addView(softButton(activity, "☑ 批量添加应用（多选）") {
+        box.addView(softButton(activity, "☑ 批量添加应用（多选，先填第3列再填第1列）") {
             if (list.size >= limit) {
                 Toast.makeText(activity, "该轮盘组已达上限 $limit 个图标", Toast.LENGTH_SHORT).show()
             } else {
-                val target = BatchTarget(side, zone)
+                val target = BatchTarget(side) { openZoneManager(activity, side, zone) }
                 openAppPicker(
                     activity,
                     onPicked = { pkg, label ->
@@ -321,18 +338,20 @@ object ActionSetupPages {
         zone: ArcZone,
         index: Int,
         create: Boolean,
-        existing: QuickAction? = null
+        existing: QuickAction? = null,
+        onReturn: (() -> Unit)? = null
     ) {
         val settings = SettingsStore.get()
         val list = settings.buttonsFor(side, zone)
         val draft = existing ?: (list.getOrNull(index)?.copyAction() ?: QuickAction())
 
         val (scroll, box) = page(activity, "动作设置")
-        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener {
-            openZoneManager(activity, side, zone)
+        fun back() {
+            if (onReturn != null) onReturn.invoke() else openZoneManager(activity, side, zone)
         }
+        (box.getChildAt(0) as? LinearLayout)?.getChildAt(0)?.setOnClickListener { back() }
         box.addView(hint(activity, "轮盘组（左右同套） · ${zone.display} · ${if (create) "新增图标" else "编辑第 ${index + 1} 个图标"}"))
-        fun rebuild() { openActionSetup(activity, side, zone, index, create, draft) }
+        fun rebuild() { openActionSetup(activity, side, zone, index, create, draft, onReturn) }
 
         // 更换动作图标：选中应用后这里直接显示真实 APP 图标（对齐 GestureEVO 的 RoundImageTextView）
         val iconCard = tile(activity, "更换动作图标")
@@ -380,8 +399,8 @@ object ActionSetupPages {
         ) {
             draft.value = input.text.toString().trim()
             openActionCatalog(activity, draft, onPicked = {
-                openActionSetup(activity, side, zone, index, create, draft)
-            }, batchTarget = BatchTarget(side, zone))
+                openActionSetup(activity, side, zone, index, create, draft, onReturn)
+            }, batchTarget = BatchTarget(side) { back() })
         }
         shortCard.addView(eventButton)
         shortCard.addView(hint(activity,
@@ -416,7 +435,7 @@ object ActionSetupPages {
             openActionCatalog(activity, longDraft) {
                 draft.longPressType = longDraft.type
                 draft.longPressValue = longDraft.value
-                openActionSetup(activity, side, zone, index, create, draft)
+                openActionSetup(activity, side, zone, index, create, draft, onReturn)
             }
         }
         advCard.addView(longButton)
@@ -450,14 +469,14 @@ object ActionSetupPages {
                     else if (index < list.size) list[index] = draft
                     else list.add(draft)
                     SettingsStore.save()
-                    // 对齐 GestureEVO：保存后回到「编辑轮盘内容」列表，而不是直接退出到 Tab
-                    openZoneManager(activity, side, zone)
+                    // 对齐 GestureEVO：保存后回到「编辑轮盘内容」列表（或可视化轮盘编辑页）
+                    back()
                 }
             })
             if (!create && index < list.size) {
                 box.addView(AppUi.pillButton(activity, "删除", danger = true, heightDp = 48f, textSize = 14f) {
                     list.removeAt(index)
-                    SettingsStore.save(); openZoneManager(activity, side, zone)
+                    SettingsStore.save(); back()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -681,9 +700,19 @@ object ActionSetupPages {
         var multiMode = target != null && startInMulti
         val selected = LinkedHashMap<String, String>()   // 包名 -> 应用名，保持点选顺序
         val maxAdd = if (target != null) {
-            (zoneLimit(activity, target.zone) -
-                SettingsStore.get().buttonsFor(target.side, target.zone).size).coerceAtLeast(0)
+            val st = SettingsStore.get()
+            val innerLeft = (zoneLimit(activity, ArcZone.INNER) -
+                st.buttonsFor(target.side, ArcZone.INNER).size).coerceAtLeast(0)
+            val outerLeft = (zoneLimit(activity, ArcZone.OUTER) -
+                st.buttonsFor(target.side, ArcZone.OUTER).size).coerceAtLeast(0)
+            innerLeft + outerLeft
         } else Int.MAX_VALUE
+        // 已在轮盘中的 App：多选时显示为已选中且不可再勾选
+        val inWheel: Set<String> = if (target != null) {
+            val st = SettingsStore.get()
+            (st.buttonsFor(target.side, ArcZone.INNER) + st.buttonsFor(target.side, ArcZone.OUTER))
+                .map { actionPackage(it) }.filter { it.isNotBlank() }.toSet()
+        } else emptySet()
         // 单选确认还需要至少能选 1 个（例如编辑已有图标时列已满）
         val selectCap = if (target == null) Int.MAX_VALUE
         else if (singleConfirm != null) maxOf(1, maxAdd) else maxAdd
@@ -846,11 +875,18 @@ object ActionSetupPages {
                     v = convertView
                     holder = convertView.tag as AppRowHolder
                 }
+                val locked = target != null && inWheel.contains(entry.packageName)
                 val isSelected = multiMode && selected.containsKey(entry.packageName)
                 v.background = if (isSelected) selectedBg else normalBg
+                v.alpha = if (locked) 0.55f else 1f
                 holder.name.text = entry.label
                 holder.pkg.text = entry.packageName
-                holder.check.text = if (multiMode) { if (isSelected) "✓" else "○" } else ""
+                holder.check.text = when {
+                    locked -> "已添加"
+                    multiMode -> if (isSelected) "✓" else "○"
+                    else -> ""
+                }
+                holder.check.textSize = if (locked) 12f else 20f
                 holder.check.setTextColor(if (isSelected) ACCENT else SUB)
                 bindIcon(holder.icon, entry.packageName)
                 return v
@@ -917,7 +953,8 @@ object ActionSetupPages {
             val extra = if (target != null && multiMode) {
                 " · 已选 ${selected.size} 个，最多还能添加 ${(maxAdd - selected.size).coerceAtLeast(0)} 个"
             } else ""
-            return "共 ${visibleApps.size} 个应用$extra"
+            val lockedNote = if (target != null && inWheel.isNotEmpty()) " · 轮盘中已添加 ${inWheel.size} 个应用" else ""
+            return "共 ${visibleApps.size} 个应用$extra$lockedNote"
         }
 
         fun updateListState() {
@@ -948,6 +985,10 @@ object ActionSetupPages {
         }
 
         fun toggle(entry: AppEntry) {
+            if (target != null && inWheel.contains(entry.packageName)) {
+                Toast.makeText(activity, "该应用已在轮盘中，不能重复勾选", Toast.LENGTH_SHORT).show()
+                return
+            }
             if (selected.containsKey(entry.packageName)) {
                 selected.remove(entry.packageName)
             } else {
@@ -994,6 +1035,7 @@ object ActionSetupPages {
             selectAllBtn.setOnClickListener {
                 var reachLimit = false
                 for (e in visibleApps) {
+                    if (target != null && inWheel.contains(e.packageName)) continue
                     if (selected.size >= selectCap) { reachLimit = true; break }
                     if (!selected.containsKey(e.packageName)) selected[e.packageName] = e.label
                 }
