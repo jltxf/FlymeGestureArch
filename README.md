@@ -1,0 +1,43 @@
+# FlymeGestureArch（Flyme 手势拱形增强）
+
+面向 Flyme 系统的侧边手势增强工具：使用 Shizuku 日志权限读取系统手势事件，在系统原生 7 图标弧线外围绘制辅助轮盘图标，点击后以小窗（`windowingMode=11`）打开应用；支持无障碍回退绘制与自动校准三列同心圆几何。
+
+## 功能概览
+
+- 纯日志判定：`SIDE` / `STOP` / `BLANK` / `PANEL_GONE` 四类日志事件驱动悬浮窗显示与收起，无需轮询。
+- 三列同心圆轮盘：第 2 列为系统原生 7 图标弧，第 3 列固定 3 个槽位，第 1 列首环 7 个并支持 9、11…… 自动外扩。
+- 自动校准：手势面板出现后通过无障碍节点聚类与圆拟合回归 7 图标弧，稳定后立即写回并重绘。
+- 图标编辑：可视化轮盘编辑悬浮窗、选择应用页锁定已添加应用、批量添加优先填充第 3 列。
+- 底部双导航：「轮盘组」与「设置」，设置页内含权限与状态、日志规则、实时日志。
+
+## 构建
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew :app:assembleDebug
+```
+
+调试包输出在 `app/build/outputs/apk/debug/app-debug.apk`，包名 `com.flyme.gesturearch.debug`，可与其他版本共存。
+
+## 引用与致谢
+
+本项目的**界面视觉风格与交互流程**（淡粉大圆角卡片式页面、胶囊按钮、动作选择页、选择应用页、轮盘组管理等）参考自：
+
+- **GestureEVO** — <https://github.com/LumiaGG/GestureEVO>
+- 许可：**GNU GPL-3.0-only**（Copyright © 2026 GestureEVO contributors）
+- 版权声明与第三方组件清单见其仓库内的 `LICENSE` 与 `NOTICE`。
+
+本应用为独立实现，不包含 GestureEVO 的源代码、布局文件或图片资源；对其的参考仅限于界面布局思路、交互流程与配色风格的借鉴。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 第三方依赖
+
+| 组件 | 许可 |
+| --- | --- |
+| AndroidX Core KTX | Apache-2.0 |
+| Shizuku API / Provider / AIDL | Apache-2.0 |
+| Gson | Apache-2.0 |
+
+## 说明
+
+- 本项目仅用于个人学习与设备自动化研究；使用 Shizuku 等提权能力产生的一切后果由使用者自行承担。
+- 本项目核心手势判定逻辑移植自个人 Tasker 脚本；若涉及系统专有接口，请遵守所在地法律法规。

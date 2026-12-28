@@ -4,12 +4,13 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -19,15 +20,145 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * 可视化编辑轮盘：以左侧轮盘预览画布展示三列同心圆图标，
- * 第 3 列（内侧）与第 1 列（外侧）有剩余容量时在下一个空位显示＋号，
- * 第 1 列为空时也会显示一个＋号，满员后不再显示。底部绿色 ✓ 完成返回。
+ * 可视化编辑轮盘：与「轮盘预览」一样直接以悬浮窗覆盖在屏幕上（不切换页面），
+ * 按真实轮盘几何位置绘制三列同心圆图标：
+ * - 第 3 列（内侧）与第 1 列（外侧）有剩余容量时在下一个空位显示＋号，第 1 列为空时也显示＋号，满员后不再显示；
+ * - 点击＋号添加、点击图标编辑（进入动作设置页），返回后恢复悬浮编辑层；
+ * - 右下角绿色 ✓ 完成并关闭悬浮窗（系统返回键同样可关闭）。
+ * 无悬浮窗通道（未授予悬浮窗权限且无障碍未开启）时降级为页面内编辑，保证仍可用。
  */
 object WheelVisualEditor {
 
+    private var hostView: View? = null
+    private var hostWm: WindowManager? = null
+
+    @Volatile
+    var isShowing = false
+        private set
+
     private fun dp(c: Context, v: Float): Int = (v * c.resources.displayMetrics.density).roundToInt()
 
+    /** 关闭编辑悬浮窗（重复调用安全） */
+    fun dismiss() {
+        val v = hostView
+        val wm = hostWm
+        hostView = null
+        hostWm = null
+        isShowing = false
+        if (v != null && wm != null) runCatching { wm.removeViewImmediate(v) }
+    }
+
+    private fun statusBarHeight(c: Context): Int {
+        val id = c.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) c.resources.getDimensionPixelSize(id) else dp(c, 28f)
+    }
+
+    /** 与轮盘预览一致：用悬浮窗在真实手势弧位置显示可编辑轮盘 */
     fun open(activity: MainActivity) {
+        dismiss()
+        val host = OverlayController.resolveHostSimple()
+        if (host == null) {
+            EventHub.log("轮盘编辑", "WARN", "没有可用的悬浮窗通道，临时降级为页面编辑")
+            openAsPage(activity)
+            return
+        }
+        val (hostCtx, wm, windowType) = host
+        val (screenW, screenH) = OverlayController.screenSize(hostCtx)
+
+        val root = FrameLayout(hostCtx).apply {
+            setBackgroundColor(Color.argb(190, 8, 10, 14))
+        }
+        val canvasView = WheelCanvasView(
+            hostCtx,
+            realGeometry = true,
+            onIcon = { zone, idx -> openSetup(activity, zone, idx, false) },
+            onPlus = { zone ->
+                val list = SettingsStore.get().buttonsFor(GestureSide.LEFT, zone)
+                openSetup(activity, zone, list.size, true)
+            }
+        )
+        root.addView(canvasView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        val topInset = statusBarHeight(hostCtx) + dp(hostCtx, 14f)
+        val header = LinearLayout(hostCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            // 右侧留出 ✓ 按钮的位置，提示文字不被遮挡
+            setPadding(dp(hostCtx, 22f), topInset, dp(hostCtx, 96f), 0)
+        }
+        header.addView(TextView(hostCtx).apply {
+            text = "编辑轮盘内容"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setShadowLayer(4f, 0f, 2f, Color.argb(180, 0, 0, 0))
+        })
+        header.addView(TextView(hostCtx).apply {
+            text = "点击 ＋ 添加图标 · 点击图标编辑 · 点击右上角 ✓ 完成（返回键取消）"
+            textSize = 12f
+            setTextColor(Color.argb(215, 255, 255, 255))
+            setPadding(0, dp(hostCtx, 4f), 0, 0)
+            setShadowLayer(4f, 0f, 2f, Color.argb(180, 0, 0, 0))
+        })
+        root.addView(header, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.TOP or Gravity.START })
+
+        val done = AppUi.circleButton(hostCtx, 60f, AppUi.TEAL, "✓", AppUi.WHITE) {
+            root.post { dismiss() }
+        }
+        root.addView(done, FrameLayout.LayoutParams(
+            dp(hostCtx, 60f), dp(hostCtx, 60f)
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            setMargins(0, topInset, dp(hostCtx, 20f), 0)
+        })
+
+        val lp = WindowManager.LayoutParams(
+            screenW, screenH, windowType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+        }
+        val added = runCatching { wm.addView(root, lp) }
+        if (added.isFailure) {
+            EventHub.log("轮盘编辑", "ERROR", "添加编辑悬浮窗失败：${added.exceptionOrNull()?.message}")
+            openAsPage(activity)
+            return
+        }
+        hostView = root
+        hostWm = wm
+        isShowing = true
+        EventHub.log("轮盘编辑", "INFO", "以悬浮窗打开编辑轮盘（与轮盘预览同位置）")
+    }
+
+    /** 点击＋号或已有图标：先收起悬浮编辑层，再进入动作设置页面；返回时恢复悬浮编辑层 */
+    private fun openSetup(activity: MainActivity, zone: ArcZone, index: Int, create: Boolean) {
+        val action = {
+            dismiss()
+            ActionSetupPages.openActionSetup(
+                activity, GestureSide.LEFT, zone, index, create,
+                onReturn = { restoreAfterSetup(activity) }
+            )
+        }
+        val host = hostView
+        if (host != null) host.post(action) else action()
+    }
+
+    private fun restoreAfterSetup(activity: MainActivity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        activity.closeCustomPage()
+        open(activity)
+    }
+
+    /** 无悬浮窗通道时的降级：在应用内页面显示同样的编辑画布 */
+    private fun openAsPage(activity: MainActivity) {
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(AppUi.BG)
@@ -46,6 +177,10 @@ object WheelVisualEditor {
             setTextColor(AppUi.TEXT)
             setTypeface(null, android.graphics.Typeface.BOLD)
             setPadding(dp(activity, 12f), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(AppUi.circleButton(activity, 48f, AppUi.TEAL, "✓", AppUi.WHITE) {
+            OverlayController.dismiss()
+            activity.closeCustomPage()
         })
         root.addView(top)
         root.addView(TextView(activity).apply {
@@ -61,10 +196,11 @@ object WheelVisualEditor {
         ))
         val canvasView = WheelCanvasView(
             activity,
+            realGeometry = false,
             onIcon = { zone, idx ->
                 ActionSetupPages.openActionSetup(
                     activity, GestureSide.LEFT, zone, idx, false,
-                    onReturn = { open(activity) }
+                    onReturn = { openAsPage(activity) }
                 )
             },
             onPlus = { zone ->
@@ -72,30 +208,20 @@ object WheelVisualEditor {
                 val list = s.buttonsFor(GestureSide.LEFT, zone)
                 ActionSetupPages.openActionSetup(
                     activity, GestureSide.LEFT, zone, list.size, true,
-                    onReturn = { open(activity) }
+                    onReturn = { openAsPage(activity) }
                 )
             }
         )
         frame.addView(canvasView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
-
-        val footer = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(activity, 10f), 0, 0)
-        }
-        footer.addView(AppUi.circleButton(activity, 72f, AppUi.TEAL, "✓", AppUi.WHITE) {
-            OverlayController.dismiss()
-            activity.closeCustomPage()
-        })
-        root.addView(footer)
         activity.showCustomPage(root)
     }
 
     /** 轮盘预览画布：按真实三列同心圆几何绘制图标与＋号空位 */
     private class WheelCanvasView(
         context: Context,
+        private val realGeometry: Boolean,
         private val onIcon: (ArcZone, Int) -> Unit,
         private val onPlus: (ArcZone) -> Unit
     ) : View(context) {
@@ -199,13 +325,26 @@ object WheelVisualEditor {
             ty = (height - bh * scale) / 2f - minY * scale
         }
 
+        /** 悬浮窗模式按屏幕真实坐标绘制（与轮盘预览位置完全一致），页面降级模式自适应缩放 */
+        private fun applyTransform() {
+            if (realGeometry) {
+                scale = 1f
+                val loc = IntArray(2)
+                getLocationOnScreen(loc)
+                tx = -loc[0].toFloat()
+                ty = -loc[1].toFloat()
+            } else {
+                computeFit()
+            }
+        }
+
         private fun sx(x: Float): Float = tx + x * scale
         private fun sy(y: Float): Float = ty + y * scale
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (width == 0 || height == 0 || allSlots.isEmpty()) return
-            computeFit()
+            applyTransform()
             val r = iconRadius * scale
             ringStroke.strokeWidth = 1.5f * density * scale
             plusStroke.strokeWidth = 1.6f * density * scale
@@ -255,6 +394,7 @@ object WheelVisualEditor {
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (event.action == MotionEvent.ACTION_UP) {
+                applyTransform()
                 val r = iconRadius * scale * 1.15f
                 // 先判断＋号
                 for (slot in listOfNotNull(plusInner, plusOuter)) {

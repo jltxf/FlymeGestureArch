@@ -27,10 +27,17 @@ object ArcCalibrator {
         val cls: String, val text: String, val pkg: String
     )
 
+    private data class FitDiag(
+        val points: List<PointF>,
+        val fit: ArcLayout.SystemArcFit?,
+        val reason: String
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var armed = false
     @Volatile private var lastAttemptMs = 0L
     @Volatile private var lastDiagMs = 0L
+    @Volatile private var lastNodeDiagMs = 0L
     @Volatile private var running = false
     @Volatile private var attemptCount = 0
     @Volatile private var samplingRun = 0
@@ -93,7 +100,7 @@ object ArcCalibrator {
                 val manual = armed
                 if (!manual && !OverlayController.isShowing) return@postDelayed
                 if (currentService == null && !manual) return@postDelayed
-                attemptAsync(currentService, manual)
+                attemptAsync(currentService, manual, scheduled = true)
             }, delay)
         }
     }
@@ -104,17 +111,31 @@ object ArcCalibrator {
         if (!armed || event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg == App.appContext.packageName) return
+        // 只在手势面板出现后的短窗口内做事件补充采样：
+        // 校准开关可能长时间开启，若对任意窗口事件都去读节点，既浪费资源，也会和排程采样抢锁导致丢帧。
+        val sincePanel = System.currentTimeMillis() - panelShownAtMs
+        if (panelShownAtMs <= 0L || sincePanel !in 0..4_000L) return
         attemptAsync(service, true)
     }
 
     private fun calibrationEvent(active: Boolean, points: Int): GestureEvent =
         GestureEvent.LogLine("校准", if (active) "等待原生手势 ($points 点)" else "校准结束", active)
 
-    private fun attemptAsync(service: AccessibilityService?, manual: Boolean) {
+    private fun attemptAsync(service: AccessibilityService?, manual: Boolean,
+                             scheduled: Boolean = false, retry: Int = 0) {
         if (manual && !armed) return
-        if (running) return
+        if (running) {
+            // 面板显示的时间窗很短：排程采样不能因上一次读取还没结束就被直接丢弃，稍后重试
+            if (scheduled && manual && retry < 10) {
+                mainHandler.postDelayed({
+                    if (armed) attemptAsync(service, true, scheduled = true, retry = retry + 1)
+                }, 90L)
+            }
+            return
+        }
         val now = System.currentTimeMillis()
-        if (now - lastAttemptMs < 200L) return
+        // 排程采样不受 200ms 节流影响（节流只约束事件补充采样），保证每次唤出都有稳定的采样序列
+        if (!scheduled && now - lastAttemptMs < 200L) return
         lastAttemptMs = now
         running = true
         Thread {
@@ -162,7 +183,10 @@ object ArcCalibrator {
         attemptCount++
         var source = "无障碍"
         var nodes = service?.let { collectAccessibilityNodes(it) }.orEmpty()
-        if (manual && nodes.size < 6) {
+        // 只有无障碍服务不可用时才用 uiautomator shell 兜底（一次 dump 可能耗时数秒）。
+        // 无障碍可用但节点暂时少（手势面板正在创建/动画中）属于采样时机问题，快速失败等下一个采样点即可，
+        // 否则 shell 会长时间占住 running 锁，把面板稳定后的所有排程采样全部吞掉（校准“没反应”的主因）。
+        if (manual && service == null && nodes.size < 6) {
             val shellNodes = collectUiautomatorNodes()
             if (shellNodes.size > nodes.size) {
                 nodes = shellNodes
@@ -170,25 +194,32 @@ object ArcCalibrator {
             }
         }
         val clusters = arcPointClusters(nodes, screenW, screenH, density)
-        val best = clusters.mapNotNull { pts ->
-            ArcLayout.fitSystemArc(pts, screenW, screenH)?.let { it to pts }
-        }.sortedWith(compareByDescending<Pair<ArcLayout.SystemArcFit, List<PointF>>> { it.first.pointCount }
-            .thenBy { it.first.maxResidualPx }).firstOrNull()
+        val fitResults = clusters.map { pts ->
+            val (fit, reason) = ArcLayout.fitSystemArcDetailed(pts, screenW, screenH)
+            FitDiag(pts, fit, reason)
+        }
+        val best = fitResults.filter { it.fit != null }
+            .map { it.fit!! to it.points }
+            .sortedWith(compareByDescending<Pair<ArcLayout.SystemArcFit, List<PointF>>> { it.first.pointCount }
+                .thenBy { it.first.maxResidualPx }).firstOrNull()
         val now = System.currentTimeMillis()
-        if (manual || best != null) {
-            val sample = best?.second?.take(8)?.joinToString(" ") {
-                "(${it.x.roundToInt()},${it.y.roundToInt()})"
-            }.orEmpty()
-            if (manual && now - lastDiagMs > 3_000L) {
-                lastDiagMs = now
-                EventHub.log("校准", "DEBUG",
-                    "$source 窗口节点 ${nodes.size} 个，7图标候选簇 ${clusters.size} 个（最大 ${clusters.firstOrNull()?.size ?: 0} 点），拟合点：$sample")
-                if (clusters.isNotEmpty()) {
-                    EventHub.log("校准/节点", "DEBUG", describeNodes(
-                        nodes.filter { n ->
-                            clusters.any { c -> c.any { p -> abs(p.x - n.center.x) < 2f && abs(p.y - n.center.y) < 2f } }
-                        }.take(14)))
-                }
+        if (manual && now - lastDiagMs > 400L) {
+            lastDiagMs = now
+            val diag = if (fitResults.isEmpty()) "无候选簇"
+            else fitResults.joinToString("；") { r ->
+                val coords = r.points.joinToString(" ") { "(${it.x.roundToInt()},${it.y.roundToInt()})" }
+                val f = r.fit
+                if (f != null) "成功${r.points.size}点 圆心(${f.geometry.cx.roundToInt()},${f.geometry.cy.roundToInt()})" +
+                    " 半径${f.geometry.radius.roundToInt()} 残差${f.maxResidualPx.roundToInt()}px 点：$coords"
+                else "${r.points.size}点 失败[${r.reason}] 点：$coords"
+            }
+            EventHub.log("校准", "DEBUG", "$source 窗口节点 ${nodes.size} 个，候选簇 ${clusters.size} 个：$diag")
+            if (clusters.isNotEmpty() && now - lastNodeDiagMs > 3_000L) {
+                lastNodeDiagMs = now
+                EventHub.log("校准/节点", "DEBUG", describeNodes(
+                    nodes.filter { n ->
+                        clusters.any { c -> c.any { p -> abs(p.x - n.center.x) < 2f && abs(p.y - n.center.y) < 2f } }
+                    }.take(14)))
             }
         }
         if (best == null) {
@@ -196,7 +227,8 @@ object ArcCalibrator {
                 lastStatus = when {
                     nodes.isEmpty() -> "校准中 · 第${attemptCount}次：$source 未读到窗口节点"
                     clusters.isEmpty() -> "校准中 · 第${attemptCount}次：$source 节点${nodes.size}，未找到 7 图标规格的同尺寸节点簇"
-                    else -> "校准中 · 第${attemptCount}次：候选簇 ${clusters.size} 个（最大 ${clusters.first().size} 点），圆弧拟合未通过"
+                    else -> "校准中 · 第${attemptCount}次：候选簇 ${clusters.size} 个（最大 ${clusters.first().size} 点），" +
+                        "拟合失败：${fitResults.firstOrNull()?.reason.orEmpty()}"
                 }
                 CalibrationBanner.show(lastStatus)
             }

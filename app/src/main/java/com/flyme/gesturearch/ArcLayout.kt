@@ -271,8 +271,15 @@ object ArcLayout {
      * 3) 把观测角度映射到系统 7 个等距槽位（允许缺失 1~3 个节点），线性回归求起点角与步长。
      * 仅当圆残差、角度槽位残差、圆心/半径/角度都在合理范围内才返回结果。
      */
-    fun fitSystemArc(points: List<PointF>, screenW: Int, screenH: Int): SystemArcFit? {
-        if (points.size < 4) return null
+    fun fitSystemArc(points: List<PointF>, screenW: Int, screenH: Int): SystemArcFit? =
+        fitSystemArcDetailed(points, screenW, screenH).first
+
+    /**
+     * 与 fitSystemArc 相同，但同时返回失败原因（第二项只在失败时有值），
+     * 便于校准日志直接定位是节点时机不对还是几何约束不满足。
+     */
+    fun fitSystemArcDetailed(points: List<PointF>, screenW: Int, screenH: Int): Pair<SystemArcFit?, String> {
+        if (points.size < 4) return null to "点数不足(${points.size})"
         val meanX = points.map { it.x }.average().toFloat()
         val mirrored = if (meanX > screenW * 0.5f) points.map { PointF(screenW - it.x, it.y) }
                        else points.toList()
@@ -283,10 +290,10 @@ object ArcLayout {
                 unique.add(p)
             }
         }
-        if (unique.size < 4) return null
+        if (unique.size < 4) return null to "去重后点数不足(${unique.size})"
         var pts = unique.sortedBy { it.y }
         if (pts.size > SYSTEM_ICON_COUNT) pts = pts.take(SYSTEM_ICON_COUNT)
-        var fit = fitCircle(pts) ?: return null
+        var fit = fitCircle(pts) ?: return null to "圆拟合失败"
         var inliers = pts
         repeat(2) {
             if (inliers.size <= 4) return@repeat
@@ -301,26 +308,28 @@ object ArcLayout {
             inliers = trimmed
             fit = refit
         }
-        if (inliers.size < 4) return null
+        if (inliers.size < 4) return null to "剔除离群后点数不足(${inliers.size})"
         val (cx, cy, radius) = fit
-        if (cx !in (-0.55f * screenW)..(0.30f * screenW)) return null
-        if (cy !in (0.60f * screenH)..(1.30f * screenH)) return null
-        if (radius !in (0.35f * screenW)..(1.00f * screenW)) return null
+        if (cx !in (-0.55f * screenW)..(0.30f * screenW)) return null to "圆心X越界(${cx.roundToInt()})"
+        if (cy !in (0.60f * screenH)..(1.30f * screenH)) return null to "圆心Y越界(${cy.roundToInt()})"
+        if (radius !in (0.35f * screenW)..(1.00f * screenW)) return null to "半径越界(${radius.roundToInt()})"
         val residualPx = inliers.maxOf { p ->
             abs(kotlin.math.hypot((p.x - cx).toDouble(), (p.y - cy).toDouble()) - radius).toFloat()
         }
-        if (residualPx > maxOf(14f, radius * 0.055f)) return null
+        if (residualPx > maxOf(14f, radius * 0.055f)) return null to "圆残差过大(${residualPx.roundToInt()}px)"
         val angles = inliers.map {
             Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
         }.sorted()
-        if (angles.first() < -110f || angles.last() > 25f) return null
-        val slotFit = fitSevenSlots(angles) ?: return null
+        if (angles.first() < -110f || angles.last() > 25f) {
+            return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
+        }
+        val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
         val (a0, step, slotResidual) = slotFit
-        if (step !in 6f..22f) return null
+        if (step !in 6f..22f) return null to "步长异常(${step}°)"
         val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
         val geo = ArcGeometry(cx, cy, radius, a0, end)
-        if (!isReasonableGeometry(geo, screenW, screenH)) return null
-        return SystemArcFit(geo, inliers.size, residualPx, slotResidual)
+        if (!isReasonableGeometry(geo, screenW, screenH)) return null to "几何超出合理范围"
+        return SystemArcFit(geo, inliers.size, residualPx, slotResidual) to ""
     }
 
     /** 把升序观测角度对齐到 7 个等距槽位：枚举缺失槽位组合，线性回归取残差最小者 */
@@ -601,13 +610,27 @@ object ArcLayout {
         return CalibrationResult(ArcGeometry(cx, cy, radius, a0, a1), pts.size, maxResidual)
     }
 
-    /** 最小二乘拟合圆：解 2cx + c = ... 的 3x3 线性方程组 */
+    /**
+     * 最小二乘拟合圆（Kasa）：先以点集质心为中心化，避免屏幕级大坐标让法方程病态；
+     * 圆方程 2a·x + 2b·y + c = x² + y² 的法方程为
+     *   [2Σx²  2Σxy  Σx  ] [a]   [Σ(x³+xy²)]
+     *   [2Σxy  2Σy²  Σy  ] [b] = [Σ(x²y+y³)]
+     *   [Σx    Σy    n/2 ] [c]   [Σ(x²+y²)/2]
+     * 注意第三行是 n/2 与 (Σx²+Σy²)/2（与上两行的常数项系数一致），少写这个 1/2 会使解整体偏到
+     * 错误的圆心/半径，导致真机节点拟合一直“不通过”或写入错误几何。
+     */
     internal fun fitCircle(points: List<PointF>): Triple<Float, Float, Float>? {
+        if (points.size < 3) return null
+        var mx = 0.0
+        var my = 0.0
+        for (p in points) { mx += p.x; my += p.y }
+        mx /= points.size
+        my /= points.size
         var sxx = 0.0; var sxy = 0.0; var syy = 0.0
         var sx = 0.0; var sy = 0.0; var n = 0.0
         var sxxx = 0.0; var syyy = 0.0; var sxxy = 0.0; var sxyy = 0.0
         for (p in points) {
-            val x = p.x.toDouble(); val y = p.y.toDouble()
+            val x = p.x - mx; val y = p.y - my
             sxx += x * x; sxy += x * y; syy += y * y
             sx += x; sy += y; n += 1
             sxxx += x * x * x; syyy += y * y * y
@@ -615,14 +638,14 @@ object ArcLayout {
         }
         val a = doubleArrayOf(2 * sxx, 2 * sxy, sx,
                               2 * sxy, 2 * syy, sy,
-                              sx, sy, n)
-        val b = doubleArrayOf(sxxx + sxyy, sxxy + syyy, sxx + syy)
+                              sx, sy, n / 2.0)
+        val b = doubleArrayOf(sxxx + sxyy, sxxy + syyy, (sxx + syy) / 2.0)
         val sol = solve3(a, b) ?: return null
-        val cx = sol[0].toFloat(); val cy = sol[1].toFloat()
+        val cx = sol[0]; val cy = sol[1]
         val c = sol[2]
         val r2 = c + cx * cx + cy * cy
         if (r2 <= 0) return null
-        return Triple(cx, cy, sqrt(r2).toFloat())
+        return Triple((cx + mx).toFloat(), (cy + my).toFloat(), sqrt(r2).toFloat())
     }
 
     /** 高斯消元解 3x3 线性方程组 */

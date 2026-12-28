@@ -13,6 +13,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.method.ScrollingMovementMethod
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
@@ -182,6 +184,10 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (WheelVisualEditor.isShowing) {
+            WheelVisualEditor.dismiss()
+            return
+        }
         if (subPageOpen) closeCustomPage() else super.onBackPressed()
     }
 
@@ -378,8 +384,21 @@ class MainActivity : Activity() {
             "• ActivityManager: ... com.flyme.ACTION_STOP_ONE_HANDED from system → 有左右值时显示拱形按钮，随后清空左右值（Profile 82 / Task 83）\n" +
             "• 显示后延迟 400ms 启用「点击空白」监听；SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing 命中后关闭监听并收起全部按钮（Profile 84 / Task 64）\n" +
             "• 默认几何按 1368×3192 实测系统 7 图标弧设置；每次唤出手势都会用无障碍节点重新拟合圆心、半径、角度并立即重绘\n" +
-            "• 按钮动作类型、内边距、网格列数等参考 LumiaGG/GestureEVO；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
+            "• 按钮动作类型、内边距、网格列数等交互参考 LumiaGG/GestureEVO（详见下方「开源与致谢」）；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
         box.addView(info)
+
+        val credit = card(this, "开源与致谢")
+        val creditText = label(this,
+            "• 界面风格与交互流程（卡片式设置页、动作选择页、选择应用页、轮盘组管理等）参考自 LumiaGG/GestureEVO：\n" +
+            "  https://github.com/LumiaGG/GestureEVO\n" +
+            "  该项目采用 GNU GPL-3.0-only 许可（Copyright © 2026 GestureEVO contributors）。\n" +
+            "• 本应用为独立实现，未包含 GestureEVO 的源代码、布局或图片资源；上述参考仅用于学习其界面与交互设计。\n" +
+            "• 其余第三方组件（AndroidX、Shizuku、Gson 等）遵循各自许可证（Apache-2.0 等）。", 12f)
+        creditText.movementMethod = LinkMovementMethod.getInstance()
+        creditText.setLinkTextColor(AppUi.ACCENT)
+        Linkify.addLinks(creditText, Linkify.WEB_URLS)
+        credit.addView(creditText)
+        box.addView(credit)
     }
 
     private fun buildConfigTab(box: LinearLayout) {
@@ -784,6 +803,12 @@ class MainActivity : Activity() {
         super.onResume()
         ShizukuBridge.init()
         refreshStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // 离开应用时收起编辑轮盘悬浮窗，避免悬浮层残留
+        if (WheelVisualEditor.isShowing) WheelVisualEditor.dismiss()
     }
 
     override fun onDestroy() {
