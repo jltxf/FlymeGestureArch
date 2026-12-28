@@ -34,7 +34,7 @@ class MainActivity : Activity() {
     private var logText: TextView? = null
     // 底部导航：0 = 轮盘组，1 = 设置
     private var currentTab = 1
-    // 设置页顶部三个功能：0 = 权限与状态，1 = 日志规则，2 = 实时日志（默认）
+    // 设置页顶部四个功能：0 = 权限与状态，1 = 日志规则，2 = 实时日志（默认），3 = 关于
     private var settingsTab = 2
     private var subPageOpen = false
     private var lastAutoStartAttemptMs = 0L
@@ -246,26 +246,27 @@ class MainActivity : Activity() {
         if (tab == 1 && settingsTab == 2) refreshLogView()
     }
 
-    /** 设置页：顶部三个功能按钮（权限与状态 / 日志规则 / 实时日志），默认实时日志 */
+    /** 设置页：顶部四个功能按钮（权限与状态 / 日志规则 / 实时日志 / 关于），默认实时日志 */
     private fun buildSettingsPage(container: LinearLayout) {
         val subBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, 0)
         }
-        val names = arrayOf("权限与状态", "日志规则", "实时日志")
+        val names = arrayOf("权限与状态", "日志规则", "实时日志", "关于")
         names.forEachIndexed { idx, name ->
             val selected = idx == settingsTab
             subBar.addView(AppUi.pillButton(this@MainActivity,
                 if (selected) "✓  $name" else name,
-                filled = selected, heightDp = 42f, textSize = 12.5f) {
+                filled = selected, heightDp = 42f, textSize = 12f) {
                 if (settingsTab != idx) {
                     settingsTab = idx
                     switchTab(1)
                 }
             }.apply {
-                setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
+                isSingleLine = true
+                setPadding(dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f), 0)
                 layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 42f), 1f).apply {
-                    setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f),
+                    setMargins(dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f),
                         dp(this@MainActivity, 10f))
                 }
             })
@@ -291,6 +292,13 @@ class MainActivity : Activity() {
             }
             1 -> {
                 buildRulesTab(box)
+                body.addView(ScrollView(this).apply { addView(box) },
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+            }
+            3 -> {
+                buildAboutTab(box)
                 body.addView(ScrollView(this).apply { addView(box) },
                     android.widget.FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -384,22 +392,80 @@ class MainActivity : Activity() {
             "• ActivityManager: ... com.flyme.ACTION_STOP_ONE_HANDED from system → 有左右值时显示拱形按钮，随后清空左右值（Profile 82 / Task 83）\n" +
             "• 显示后延迟 400ms 启用「点击空白」监听；SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing 命中后关闭监听并收起全部按钮（Profile 84 / Task 64）\n" +
             "• 默认几何按 1368×3192 实测系统 7 图标弧设置；每次唤出手势都会用无障碍节点重新拟合圆心、半径、角度并立即重绘\n" +
-            "• 按钮动作类型、内边距、网格列数等交互参考 LumiaGG/GestureEVO（详见下方「开源与致谢」）；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
+            "• 按钮动作类型、内边距、网格列数等交互参考 LumiaGG/GestureEVO（详见「设置 → 关于」）；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
         box.addView(info)
+    }
 
-        val credit = card(this, "开源与致谢")
+    /** 「设置 → 关于」页：应用信息、版本、致谢与开源许可 */
+    private fun buildAboutTab(box: LinearLayout) {
+        val about = card(this, null)
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val appIcon = runCatching { packageManager.getApplicationIcon(packageName) }.getOrNull()
+        if (appIcon != null) {
+            head.addView(android.widget.ImageView(this).apply { setImageDrawable(appIcon) },
+                LinearLayout.LayoutParams(dp(this@MainActivity, 56f), dp(this@MainActivity, 56f)))
+        }
+        val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        val vName = pkgInfo?.versionName ?: "1.1.1"
+        val vCode = if (Build.VERSION.SDK_INT >= 28) {
+            pkgInfo?.longVersionCode ?: 0L
+        } else {
+            @Suppress("DEPRECATION")
+            (pkgInfo?.versionCode ?: 0).toLong()
+        }
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@MainActivity).apply {
+                text = "Flyme 手势拱形增强"
+                textSize = 20f
+                setTextColor(AppUi.TEXT)
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "FlymeGestureArch · 版本 $vName（$vCode）"
+                textSize = 12.5f
+                setTextColor(AppUi.SUB)
+                setPadding(0, dp(this@MainActivity, 4f), 0, 0)
+            })
+        }
+        head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setMargins(dp(this@MainActivity, 16f), 0, 0, 0)
+        })
+        about.addView(head)
+        about.addView(label(this,
+            "面向 Flyme 系统的侧边手势增强工具：通过 Shizuku 读取系统手势日志，在系统原生手势图标弧外围绘制三列同心圆辅助轮盘，点击图标可执行动作或以小窗打开应用。",
+            12.5f).apply { setPadding(0, dp(this@MainActivity, 14f), 0, 0) })
+        box.addView(about)
+
+        val credit = card(this, "致谢与引用")
         val creditText = label(this,
-            "• 感谢酷安 @万花使者 提供最初的 Tasker 手势脚本；本项目的手势判定规则基于该脚本移植与扩展。\n" +
+            "• 感谢酷安 @万花使者 提供最初的 Tasker 手势脚本；本项目的纯日志手势判定规则（SIDE / STOP / BLANK / PANEL_GONE）基于该脚本移植与扩展。\n" +
             "• 界面风格与交互流程（卡片式设置页、动作选择页、选择应用页、轮盘组管理等）参考自 LumiaGG/GestureEVO：\n" +
             "  https://github.com/LumiaGG/GestureEVO\n" +
             "  该项目采用 GNU GPL-3.0-only 许可（Copyright © 2026 GestureEVO contributors）。\n" +
-            "• 本应用为独立实现，未包含 GestureEVO 的源代码、布局或图片资源；上述参考仅用于学习其界面与交互设计。\n" +
-            "• 其余第三方组件（AndroidX、Shizuku、Gson 等）遵循各自许可证（Apache-2.0 等）。", 12f)
-        creditText.movementMethod = LinkMovementMethod.getInstance()
-        creditText.setLinkTextColor(AppUi.ACCENT)
-        Linkify.addLinks(creditText, Linkify.WEB_URLS)
+            "• 本应用为独立实现，未包含 GestureEVO 的源代码、布局或图片资源；上述参考仅用于学习其界面与交互设计。", 12f)
+        linkify(creditText)
         credit.addView(creditText)
         box.addView(credit)
+
+        val license = card(this, "开源许可与项目")
+        val licenseText = label(this,
+            "• 本项目以 GNU General Public License v3.0 only（GPL-3.0-only）发布，许可证全文见仓库内 LICENSE 文件。\n" +
+            "• 项目仓库：https://github.com/jltxf/FlymeGestureArch\n" +
+            "• 许可证全文：https://github.com/jltxf/FlymeGestureArch/blob/main/LICENSE\n" +
+            "• 第三方组件：AndroidX Core KTX、Shizuku API / Provider / AIDL、Gson，均遵循 Apache-2.0 许可。", 12f)
+        linkify(licenseText)
+        license.addView(licenseText)
+        box.addView(license)
+    }
+
+    private fun linkify(tv: TextView) {
+        tv.movementMethod = LinkMovementMethod.getInstance()
+        tv.setLinkTextColor(AppUi.ACCENT)
+        Linkify.addLinks(tv, Linkify.WEB_URLS)
     }
 
     private fun buildConfigTab(box: LinearLayout) {
