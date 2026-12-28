@@ -23,6 +23,7 @@ object SettingsStore {
     private const val KEY_GEOMETRY_V10 = "geometry_v10"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
+    private const val KEY_LOG_PRINT = "log_print_enabled_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
 
@@ -168,6 +169,13 @@ object SettingsStore {
 
     fun setAutoStartMonitor(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_START_MONITOR, enabled).apply()
+    }
+
+    /** 日志打印开关：默认关闭，点击「打开日志打印」后才记录并显示日志 */
+    fun isLogPrintEnabled(): Boolean = prefs.getBoolean(KEY_LOG_PRINT, false)
+
+    fun setLogPrintEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LOG_PRINT, enabled).apply()
     }
 
     fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)

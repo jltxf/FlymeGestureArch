@@ -617,6 +617,10 @@ class MainActivity : Activity() {
         )
         box.addView(label(this,
             "MATCH=命中触发规则；RAW=系统原始手势日志。若呼出手势时无 MATCH，点「抓取手势日志」核对真实标签；「录制小窗日志」用于抓取 Flyme 原生小窗打开应用时的真实启动参数。", 12f))
+        box.addView(accentButton(this,
+            if (EventHub.printEnabled) "关闭日志打印" else "打开日志打印") {
+            setLogPrint(!EventHub.printEnabled)
+        })
         val logView = TextView(this).apply {
             textSize = 11f
             setTextColor(AppUi.TEXT)
@@ -652,6 +656,7 @@ class MainActivity : Activity() {
         ))
         box.addView(row(this,
             primaryButton(this, "测试 Shizuku Shell") {
+                ensureLogPrintOn()
                 val r = ShizukuBridge.execShell("id; dumpsys window policy | head -n 2")
                 EventHub.log("诊断", "INFO", "exit=${r.exitCode}\n${r.stdout}\n${r.stderr}".trim())
                 refreshLogView()
@@ -660,6 +665,7 @@ class MainActivity : Activity() {
     }
 
     private fun testSmallWindowLaunch() {
+        ensureLogPrintOn()
         val s = SettingsStore.get()
         val allButtons = s.innerButtons + s.outerButtons
         val pkg = allButtons.firstOrNull {
@@ -671,6 +677,7 @@ class MainActivity : Activity() {
     }
 
     private fun capturePanelNodes() {
+        ensureLogPrintOn()
         Thread {
             val snapshot = ArcCalibrator.capturePanelSnapshot()
             EventHub.log("校准/节点", "INFO", "当前界面节点快照：\n$snapshot")
@@ -690,6 +697,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "请先授权 Shizuku", Toast.LENGTH_SHORT).show()
             return
         }
+        ensureLogPrintOn()
         EventHub.clearLogs()
         EventHub.log("诊断", "INFO", "开始录制 15 秒：请从屏幕左下/右下角滑出 Flyme 原生小窗菜单，点击任意应用，等待录制结束...")
         refreshLogView()
@@ -734,6 +742,7 @@ class MainActivity : Activity() {
     }
 
     private fun captureGestureDiagnostics() {
+        ensureLogPrintOn()
         Thread {
             val lines = ShizukuBridge.captureGestureLogLines()
             lines.forEach { EventHub.log("诊断", "RAW", it) }
@@ -744,10 +753,27 @@ class MainActivity : Activity() {
 
     private fun refreshLogView() {
         val tv = logText ?: return
-        val text = formatLogs()
+        val text = if (!EventHub.printEnabled) LOG_OFF_HINT
+            else formatLogs().ifBlank { "日志打印已开启，等待日志…" }
         if (tv.text?.toString() == text) return
         tv.text = text
         tv.post { tv.scrollTo(0, tv.bottom) }
+    }
+
+    /** 切换日志打印开关并立即重建当前页（按钮文案与日志区同步更新） */
+    private fun setLogPrint(enabled: Boolean) {
+        EventHub.printEnabled = enabled
+        SettingsStore.setLogPrintEnabled(enabled)
+        if (enabled) EventHub.log("日志", "INFO", "日志打印已开启")
+        switchTab(1)
+    }
+
+    /** 诊断类按钮被点击时若日志打印未开启，自动打开并重建页面，避免结果无处显示 */
+    private fun ensureLogPrintOn() {
+        if (EventHub.printEnabled) return
+        EventHub.printEnabled = true
+        SettingsStore.setLogPrintEnabled(true)
+        switchTab(1)
     }
 
     /** 上次点过「启动日志监听」且 Shizuku 已授权：进入 App 时自动恢复监听 */
@@ -818,3 +844,7 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+
+private const val LOG_OFF_HINT = "日志打印已关闭\n\n" +
+    "默认不记录、不显示日志（不影响手势判定与轮盘使用）。\n" +
+    "点击上方「打开日志打印」后，这里会实时显示手势与诊断日志。"

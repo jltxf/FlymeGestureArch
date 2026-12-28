@@ -137,6 +137,7 @@ object OverlayController {
                 winW, winH, windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
@@ -310,6 +311,11 @@ object OverlayController {
                 android.view.MotionEvent.ACTION_DOWN -> {
                     buttonPressed = true
                     lastButtonDownMs = System.currentTimeMillis()
+                }
+                android.view.MotionEvent.ACTION_OUTSIDE -> {
+                    // 触摸落在按钮窗口之外的空白区域（不消费事件，仍可穿透给下层）：
+                    // 系统原生面板未出现（误触/已消失）时没有 BLANK 日志，这里作为点击空白关闭的兜底通道
+                    GestureCoordinator.onOverlayOutsideTouch()
                 }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                     val downAt = lastButtonDownMs

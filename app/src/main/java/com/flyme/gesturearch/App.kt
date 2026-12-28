@@ -16,6 +16,7 @@ class App : Application() {
         appContext = this
         installCrashLogger()
         SettingsStore.init(this)
+        EventHub.printEnabled = SettingsStore.isLogPrintEnabled()
         ShizukuBridge.init()
         EventHub.log("应用", "INFO", "Flyme 手势拱形增强已启动（纯日志判定 + 悬浮窗绘制）")
     }
