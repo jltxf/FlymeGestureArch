@@ -22,6 +22,7 @@ object SettingsStore {
     private const val KEY_FIRST_RING_SEVEN = "first_ring_seven_v9"
     private const val KEY_GEOMETRY_V10 = "geometry_v10"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
+    private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
 
@@ -160,6 +161,13 @@ object SettingsStore {
             unified.addAll(legacy.map { it.copyAction() })
         }
         legacy.clear()
+    }
+
+    /** 用户上次点击过「启动日志监听」且未主动停止：重新进入 App 且 Shizuku 已授权时自动恢复监听 */
+    fun isAutoStartMonitor(): Boolean = prefs.getBoolean(KEY_AUTO_START_MONITOR, false)
+
+    fun setAutoStartMonitor(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_START_MONITOR, enabled).apply()
     }
 
     fun isOnboardingDone(): Boolean = prefs.getBoolean(KEY_ONBOARDING_DONE, false)

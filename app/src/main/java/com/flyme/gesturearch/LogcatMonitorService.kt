@@ -37,6 +37,8 @@ class LogcatMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // 通知栏「停止」属于用户主动停止：清除下次进入 App 自动恢复监听的标记
+            SettingsStore.setAutoStartMonitor(false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -230,6 +232,18 @@ class LogcatMonitorService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, LogcatMonitorService::class.java))
+        }
+
+        /** 用户点击「启动日志监听」：记住意图，下次进入 App 在 Shizuku 已授权时自动恢复 */
+        fun startByUser(context: Context) {
+            SettingsStore.setAutoStartMonitor(true)
+            start(context)
+        }
+
+        /** 用户点击「停止监听」：清除自动恢复标记并停止服务 */
+        fun stopByUser(context: Context) {
+            SettingsStore.setAutoStartMonitor(false)
+            stop(context)
         }
     }
 }

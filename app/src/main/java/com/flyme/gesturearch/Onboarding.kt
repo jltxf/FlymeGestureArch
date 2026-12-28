@@ -99,7 +99,7 @@ object Onboarding {
                 Toast.makeText(activity, "请先完成 Shizuku 授权", Toast.LENGTH_SHORT).show()
                 ShizukuBridge.requestPermission(activity)
             } else {
-                LogcatMonitorService.start(activity)
+                LogcatMonitorService.startByUser(activity)
                 activity.window.decorView.postDelayed({ refresh() }, 500L)
             }
         }

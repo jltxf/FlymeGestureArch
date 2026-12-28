@@ -24,14 +24,19 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var tabsBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
     private lateinit var appRoot: LinearLayout
     private lateinit var headerView: LinearLayout
     private lateinit var content: android.widget.FrameLayout
-    private lateinit var statusText: TextView
-    private lateinit var logText: TextView
-    private var currentTab = 0
+    private var statusText: TextView? = null
+    private var logText: TextView? = null
+    // 底部导航：0 = 轮盘组，1 = 设置
+    private var currentTab = 1
+    // 设置页顶部三个功能：0 = 权限与状态，1 = 日志规则，2 = 实时日志（默认）
+    private var settingsTab = 2
     private var subPageOpen = false
+    private var lastAutoStartAttemptMs = 0L
+    private var autoStartNotified = false
     private var onboardingActive = false
     private var showRawLogs = true   // 默认显示原始 logcat 行，便于确认手势日志是否到达
 
@@ -54,7 +59,7 @@ class MainActivity : Activity() {
     }
 
     private fun scheduleLogRefresh() {
-        if (currentTab != 3 || logRefreshScheduled) return
+        if (subPageOpen || currentTab != 1 || settingsTab != 2 || logRefreshScheduled) return
         logRefreshScheduled = true
         handler.postDelayed(logRefreshRunnable, 350L)
     }
@@ -77,27 +82,19 @@ class MainActivity : Activity() {
         })
         headerView.addView(label(this,
             "Shizuku 日志判定 + 悬浮窗权限绘制 · 严格对应 Tasker 脚本三条日志规则", 12f))
-        statusText = label(this, "状态检测中…", 12f, AppUi.ACCENT).apply {
-            background = AppUi.rounded(this@MainActivity, AppUi.CARD, AppUi.ITEM_RADIUS)
-            setPadding(dp(this@MainActivity, 14f), dp(this@MainActivity, 10f),
-                dp(this@MainActivity, 14f), dp(this@MainActivity, 10f))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(this@MainActivity, 12f), 0, dp(this@MainActivity, 4f)) }
-        }
-        headerView.addView(statusText)
         root.addView(headerView)
 
-        tabsBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(this@MainActivity, 10f), 0, 0)
-        }
-        root.addView(tabsBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
         content = android.widget.FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(this@MainActivity, 8f), 0, dp(this@MainActivity, 2f))
+        }
+        root.addView(bottomBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         setContentView(root)
 
@@ -109,8 +106,8 @@ class MainActivity : Activity() {
         EventHub.addListener(eventListener)
         ShizukuBridge.init()
         reportLastCrash()
-        renderTabs()
-        switchTab(0)
+        renderBottomBar()
+        switchTab(1)
         if (!SettingsStore.isOnboardingDone()) {
             onboardingActive = true
             showCustomPage(Onboarding.build(this) {
@@ -167,7 +164,7 @@ class MainActivity : Activity() {
     fun showCustomPage(view: android.view.View) {
         subPageOpen = true
         // 自定义页自带 GestureEVO 风格返回箭头与大标题，隐藏主页头部并去掉外层留白避免双重 padding
-        tabsBar.visibility = android.view.View.GONE
+        bottomBar.visibility = android.view.View.GONE
         headerView.visibility = android.view.View.GONE
         appRoot.setPadding(0, 0, 0, 0)
         content.removeAllViews()
@@ -178,10 +175,10 @@ class MainActivity : Activity() {
 
     fun closeCustomPage() {
         subPageOpen = false
-        tabsBar.visibility = android.view.View.VISIBLE
+        bottomBar.visibility = android.view.View.VISIBLE
         headerView.visibility = android.view.View.VISIBLE
         appRoot.setPadding(dp(this, 20f), dp(this, 14f), dp(this, 20f), dp(this, 12f))
-        switchTab(1)
+        switchTab(0)
     }
 
     override fun onBackPressed() {
@@ -195,15 +192,73 @@ class MainActivity : Activity() {
         EventHub.log("崩溃", "ERROR", "上次未捕获异常：\n$last")
     }
 
-    private fun renderTabs() {
-        tabsBar.removeAllViews()
-        val tabs = arrayOf("权限与状态", "轮盘组", "日志规则", "实时日志")
+    private fun renderBottomBar() {
+        bottomBar.removeAllViews()
+        val tabs = arrayOf("轮盘组", "设置")
         tabs.forEachIndexed { idx, name ->
+            val selected = idx == currentTab
             val btn = Button(this).apply {
-                text = if (idx == currentTab) "✓  $name" else name
+                text = if (selected) "✓  $name" else name
+                textSize = 14f
+                isAllCaps = false
+                setTextColor(if (selected) AppUi.WHITE else AppUi.ACCENT)
+                background = AppUi.rounded(this@MainActivity,
+                    if (selected) AppUi.ACCENT else AppUi.FIELD, AppUi.PILL_RADIUS,
+                    if (selected) 0f else 1f, AppUi.STROKE)
+                minWidth = 0; minimumWidth = 0
+                minHeight = 0; minimumHeight = 0
+                setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 48f), 1f).apply {
+                    setMargins(dp(this@MainActivity, 6f), 0, dp(this@MainActivity, 6f), 0)
+                }
+                setOnClickListener { if (idx != currentTab) switchTab(idx) }
+            }
+            bottomBar.addView(btn)
+        }
+    }
+
+    private fun switchTab(tab: Int) {
+        currentTab = tab
+        renderBottomBar()
+        statusText = null
+        logText = null
+        content.removeAllViews()
+        if (tab == 0) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            buildConfigTab(box)
+            content.addView(ScrollView(this).apply { addView(box) },
+                android.widget.FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                ))
+        } else {
+            val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            buildSettingsPage(container)
+            content.addView(container, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+        refreshStatus()
+        if (tab == 1 && settingsTab == 2) refreshLogView()
+    }
+
+    /** 设置页：顶部三个功能按钮（权限与状态 / 日志规则 / 实时日志），默认实时日志 */
+    private fun buildSettingsPage(container: LinearLayout) {
+        val subBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 0)
+        }
+        val names = arrayOf("权限与状态", "日志规则", "实时日志")
+        names.forEachIndexed { idx, name ->
+            val selected = idx == settingsTab
+            subBar.addView(Button(this).apply {
+                text = if (selected) "✓  $name" else name
                 textSize = 12f
                 isAllCaps = false
-                val selected = idx == currentTab
                 setTextColor(if (selected) AppUi.WHITE else AppUi.ACCENT)
                 background = AppUi.rounded(this@MainActivity,
                     if (selected) AppUi.ACCENT else AppUi.FIELD, AppUi.PILL_RADIUS,
@@ -212,44 +267,63 @@ class MainActivity : Activity() {
                 minHeight = 0; minimumHeight = 0
                 setPadding(dp(this@MainActivity, 4f), 0, dp(this@MainActivity, 4f), 0)
                 layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 44f), 1f).apply {
-                    setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f), dp(this@MainActivity, 14f))
+                    setMargins(dp(this@MainActivity, 3f), 0, dp(this@MainActivity, 3f),
+                        dp(this@MainActivity, 10f))
                 }
-                setOnClickListener { switchTab(idx) }
-            }
-            tabsBar.addView(btn)
+                setOnClickListener {
+                    if (settingsTab != idx) {
+                        settingsTab = idx
+                        switchTab(1)
+                    }
+                }
+            })
         }
-    }
-
-    private fun switchTab(tab: Int) {
-        currentTab = tab
-        renderTabs()
-        content.removeAllViews()
+        container.addView(subBar)
+        val body = android.widget.FrameLayout(this)
+        container.addView(body, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        when (tab) {
-            0 -> buildStatusTab(box)
-            1 -> buildConfigTab(box)
-            2 -> buildRulesTab(box)
-            3 -> buildLogTab(box)
-        }
-        if (tab == 3) {
-            content.addView(box, android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ))
-            refreshLogView()
-        } else {
-            content.addView(ScrollView(this).apply { addView(box) },
-                android.widget.FrameLayout.LayoutParams(
+        when (settingsTab) {
+            0 -> {
+                buildStatusTab(box)
+                body.addView(ScrollView(this).apply { addView(box) },
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+            }
+            1 -> {
+                buildRulesTab(box)
+                body.addView(ScrollView(this).apply { addView(box) },
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    ))
+            }
+            else -> {
+                buildLogTab(box)
+                body.addView(box, android.widget.FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ))
+            }
         }
     }
 
     private fun buildStatusTab(box: LinearLayout) {
+        val state = card(this, "当前状态")
+        val st = label(this, "状态检测中…", 12f, AppUi.ACCENT).apply {
+            background = AppUi.rounded(this@MainActivity, AppUi.ITEM, AppUi.ITEM_RADIUS)
+            setPadding(dp(this@MainActivity, 14f), dp(this@MainActivity, 10f),
+                dp(this@MainActivity, 14f), dp(this@MainActivity, 10f))
+        }
+        statusText = st
+        state.addView(st)
+        box.addView(state)
+
         val card = card(this, "权限与服务状态")
         card.addView(label(this,
             "① 启动 Shizuku（root 或无线调试）→ ② 授权并启动日志监听 → ③ 开启「显示在其他应用上层」权限 → ④ 从屏幕左下/右下角唤出魅族快捷手势。",
@@ -275,18 +349,21 @@ class MainActivity : Activity() {
                 }
             }
         )
+        card.addView(label(this,
+            "点击「启动日志监听」后会记住该状态：下次进入 App 且 Shizuku 已授权时自动恢复监听；点「停止监听」才会取消。", 12f))
         val row2 = row(this,
             primaryButton(this, "启动日志监听") {
                 if (!ShizukuBridge.isPermissionGranted()) {
                     Toast.makeText(this, "请先授权 Shizuku", Toast.LENGTH_SHORT).show()
+                    SettingsStore.setAutoStartMonitor(true)
                     ShizukuBridge.requestPermission(this)
                 } else {
-                    LogcatMonitorService.start(this)
+                    LogcatMonitorService.startByUser(this)
                     handler.postDelayed({ refreshStatus() }, 500L)
                 }
             },
             primaryButton(this, "停止监听") {
-                LogcatMonitorService.stop(this)
+                LogcatMonitorService.stopByUser(this)
                 handler.postDelayed({ refreshStatus() }, 400L)
             }
         )
@@ -342,7 +419,7 @@ class MainActivity : Activity() {
                 ArcCalibrator.start { result ->
                     Toast.makeText(this, if (result.ok) "拱形已微调并按新位置重绘" else "校准未完成，已保留当前参数",
                         Toast.LENGTH_LONG).show()
-                    handler.post { if (!isFinishing && !isDestroyed) switchTab(1) }
+                    handler.post { if (!isFinishing && !isDestroyed) switchTab(0) }
                 }
             },
             primaryButton(this, "停止校准") {
@@ -403,11 +480,11 @@ class MainActivity : Activity() {
             s.openAppInSmallWindow = it; SettingsStore.save()
         })
         base.addView(checkBox(this, "轮盘组模式（同心圆环，跟随系统图标弧）", s.plusMode) {
-            s.plusMode = it; SettingsStore.save(); switchTab(1)
+            s.plusMode = it; SettingsStore.save(); switchTab(0)
         })
         if (s.plusMode) {
             base.addView(seekRow(this, "第 1 列最多外扩环数（首环 7 个，铺满扩到 9 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
-                s.outerMaxRings = it; SettingsStore.save(); switchTab(1)
+                s.outerMaxRings = it; SettingsStore.save(); switchTab(0)
             })
             base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距）",
                 (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
@@ -484,7 +561,7 @@ class MainActivity : Activity() {
         zoneCard.addView(row(this,
             primaryButton(this, "清空全部图标") {
                 s.innerButtons.clear(); s.outerButtons.clear()
-                SettingsStore.save(); switchTab(1)
+                SettingsStore.save(); switchTab(0)
             }
         ))
         box.addView(zoneCard)
@@ -504,13 +581,13 @@ class MainActivity : Activity() {
                     .setPositiveButton("导入") { _, _ ->
                         if (SettingsStore.importJson(input.text.toString())) {
                             Toast.makeText(this, "导入成功", Toast.LENGTH_SHORT).show()
-                            switchTab(1)
+                            switchTab(0)
                         } else Toast.makeText(this, "JSON 格式错误", Toast.LENGTH_SHORT).show()
                     }.show()
             },
             primaryButton(this, "恢复默认") {
                 SettingsStore.reset()
-                switchTab(1)
+                switchTab(0)
             }
         ))
         box.addView(io)
@@ -608,7 +685,7 @@ class MainActivity : Activity() {
         )
         box.addView(label(this,
             "MATCH=命中触发规则；RAW=系统原始手势日志。若呼出手势时无 MATCH，点「抓取手势日志」核对真实标签；「录制小窗日志」用于抓取 Flyme 原生小窗打开应用时的真实启动参数。", 12f))
-        logText = TextView(this).apply {
+        val logView = TextView(this).apply {
             textSize = 11f
             setTextColor(AppUi.TEXT)
             typeface = android.graphics.Typeface.MONOSPACE
@@ -617,7 +694,8 @@ class MainActivity : Activity() {
             setPadding(dp(this@MainActivity, 12f), dp(this@MainActivity, 12f),
                 dp(this@MainActivity, 12f), dp(this@MainActivity, 12f))
         }
-        box.addView(logText, LinearLayout.LayoutParams(
+        logText = logView
+        box.addView(logView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ).apply { setMargins(0, dp(this@MainActivity, 8f), 0, dp(this@MainActivity, 8f)) })
         box.addView(row(this,
@@ -629,7 +707,7 @@ class MainActivity : Activity() {
             },
             primaryButton(this, if (showRawLogs) "只看关键日志" else "显示原始日志") {
                 showRawLogs = !showRawLogs
-                switchTab(3)
+                switchTab(1)
             }
         ))
         box.addView(row(this,
@@ -733,14 +811,37 @@ class MainActivity : Activity() {
     }
 
     private fun refreshLogView() {
-        if (!::logText.isInitialized) return
+        val tv = logText ?: return
         val text = formatLogs()
-        if (logText.text?.toString() == text) return
-        logText.text = text
-        logText.post { logText.scrollTo(0, logText.bottom) }
+        if (tv.text?.toString() == text) return
+        tv.text = text
+        tv.post { tv.scrollTo(0, tv.bottom) }
+    }
+
+    /** 上次点过「启动日志监听」且 Shizuku 已授权：进入 App 时自动恢复监听 */
+    private fun maybeAutoStartMonitor() {
+        if (!SettingsStore.isAutoStartMonitor()) {
+            autoStartNotified = false
+            return
+        }
+        if (LogcatMonitorService.isRunning) {
+            autoStartNotified = false
+            return
+        }
+        if (!ShizukuBridge.isPermissionGranted()) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoStartAttemptMs < 3_000L) return
+        lastAutoStartAttemptMs = now
+        if (!autoStartNotified) {
+            autoStartNotified = true
+            EventHub.log("服务", "INFO", "Shizuku 已授权，自动恢复上次开启的日志监听")
+        }
+        LogcatMonitorService.start(applicationContext)
     }
 
     private fun refreshStatus() {
+        maybeAutoStartMonitor()
+        val tv = statusText ?: return
         val shizuku = when {
             !ShizukuBridge.isBinderAlive() -> "未启动（请先运行 Shizuku）"
             ShizukuBridge.isPermissionGranted() -> "已授权 ✓"
@@ -749,7 +850,7 @@ class MainActivity : Activity() {
         val readLogs = if (checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED)
             "已授予" else "由 Shizuku shell 读取"
         val alertWindow = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)
-        statusText.text = buildString {
+        tv.text = buildString {
             append("Shizuku：$shizuku  |  日志：$readLogs\n")
             append("悬浮窗权限：${if (alertWindow) "已授予 ✓" else "未授予 ✗"}  |  ")
             append("绘制通道：${OverlayController.currentChannel()}\n")
