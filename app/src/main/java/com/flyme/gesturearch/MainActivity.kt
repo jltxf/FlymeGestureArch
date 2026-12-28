@@ -397,10 +397,39 @@ class MainActivity : Activity() {
     }
 
     private fun buildConfigTab(box: LinearLayout) {
-        val s = SettingsStore.get()
-        // 「轮盘 - 默认」页内容直接内嵌到轮盘组页
+        // 轮盘组页：内嵌「轮盘 - 默认」内容（轮盘组 + 主开关/校准 + 轮盘预览 + 轮盘设置 + 预览回合按钮）
         WheelManagerPages.appendHomeContent(this, box)
 
+        val io = card(this, "配置备份")
+        io.addView(row(this,
+            primaryButton(this, "导出配置 JSON") {
+                val text = SettingsStore.exportJson()
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("FlymeGestureArch", text))
+                Toast.makeText(this, "配置已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            },
+            primaryButton(this, "导入配置 JSON") {
+                val input = editText(this, "", "粘贴之前导出的 JSON", singleLine = false)
+                AlertDialog.Builder(this).setTitle("导入配置").setView(input)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("导入") { _, _ ->
+                        if (SettingsStore.importJson(input.text.toString())) {
+                            Toast.makeText(this, "导入成功", Toast.LENGTH_SHORT).show()
+                            switchTab(0)
+                        } else Toast.makeText(this, "JSON 格式错误", Toast.LENGTH_SHORT).show()
+                    }.show()
+            },
+            primaryButton(this, "恢复默认") {
+                SettingsStore.reset()
+                switchTab(0)
+            }
+        ))
+        box.addView(io)
+    }
+
+    /** 「杂项设置」页内容：原「主开关与轮盘组几何」卡片（校准与启用手势增强已上移到轮盘组页顶部） */
+    fun appendMiscSettings(box: LinearLayout) {
+        val s = SettingsStore.get()
         val base = card(this, "主开关与轮盘组几何")
         val (sw, sh) = OverlayController.screenSize(this)
         val geo = ArcLayout.defaultGeometry(s, sw, sh)
@@ -412,20 +441,6 @@ class MainActivity : Activity() {
         base.addView(label(this,
             "三列同心圆以系统手势第 4 个图标所在射线为对齐基点：第 2 列为系统 7 个图标，第 1 列（外侧）首环 7 个与其径向一一对齐，超过 7 个扩到 9、11… 的下一环，第 3 列（内侧）固定 3 个；" +
                 "两列相对系统弧各偏移 ${s.dualArcGapRings} 倍系统图标间距。图标直径固定 ${ICON_DIAMETER_DP}dp。校准会实测系统 7 个图标并同时重算圆心、半径与角度。", 12f))
-        base.addView(row(this,
-            primaryButton(this, "重新校准拱形（唤起一次系统手势）") {
-                ArcCalibrator.start { result ->
-                    Toast.makeText(this, if (result.ok) "拱形已微调并按新位置重绘" else "校准未完成，已保留当前参数",
-                        Toast.LENGTH_LONG).show()
-                    handler.post { if (!isFinishing && !isDestroyed) switchTab(0) }
-                }
-            },
-            primaryButton(this, "停止校准") {
-                ArcCalibrator.cancel()
-                Toast.makeText(this, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
-            }
-        ))
-        base.addView(checkBox(this, "启用手势增强", s.enabled) { s.enabled = it; SettingsStore.save() })
         base.addView(seekRow(this, "按钮数量", s.buttonCount, 1, 8, " 个") {
             s.buttonCount = it; SettingsStore.save()
         })
@@ -478,11 +493,11 @@ class MainActivity : Activity() {
             s.openAppInSmallWindow = it; SettingsStore.save()
         })
         base.addView(checkBox(this, "轮盘组模式（同心圆环，跟随系统图标弧）", s.plusMode) {
-            s.plusMode = it; SettingsStore.save(); switchTab(0)
+            s.plusMode = it; SettingsStore.save()
         })
         if (s.plusMode) {
             base.addView(seekRow(this, "第 1 列最多外扩环数（首环 7 个，铺满扩到 9 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
-                s.outerMaxRings = it; SettingsStore.save(); switchTab(0)
+                s.outerMaxRings = it; SettingsStore.save()
             })
             base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距）",
                 (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
@@ -503,46 +518,6 @@ class MainActivity : Activity() {
         base.addView(label(this, "取消系统手势方式（若跳转后原生面板仍残留，可切换其它方式）", 12f))
         base.addView(closeSpinner)
         box.addView(base)
-
-        val (capW, capH) = OverlayController.screenSize(this)
-        val caps = ArcLayout.ringCapacities(s, capW, capH, resources.displayMetrics.density)
-        val zoneCard = card(this, "轮盘组容量")
-        zoneCard.addView(label(this,
-            "三列容量：第 3 列 ${caps.firstOrNull() ?: 3} 个 · 第 2 列系统 7 个图标（第 4 个为同心圆对齐基点）· 第 1 列 ${caps.drop(1).joinToString(" + ")}（首环 7 个，铺满扩到 9、11…）；左右侧统一同一套图标。", 12f))
-        zoneCard.addView(label(this, "实际使用与轮盘预览都只显示已添加图标，不显示＋号；在上方「当前轮盘内容」点＋号进入「添加图标」界面。", 12f))
-        zoneCard.addView(row(this,
-            primaryButton(this, "清空全部图标") {
-                s.innerButtons.clear(); s.outerButtons.clear()
-                SettingsStore.save(); switchTab(0)
-            }
-        ))
-        box.addView(zoneCard)
-
-        val io = card(this, "配置备份")
-        io.addView(row(this,
-            primaryButton(this, "导出配置 JSON") {
-                val text = SettingsStore.exportJson()
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("FlymeGestureArch", text))
-                Toast.makeText(this, "配置已复制到剪贴板", Toast.LENGTH_SHORT).show()
-            },
-            primaryButton(this, "导入配置 JSON") {
-                val input = editText(this, "", "粘贴之前导出的 JSON", singleLine = false)
-                AlertDialog.Builder(this).setTitle("导入配置").setView(input)
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("导入") { _, _ ->
-                        if (SettingsStore.importJson(input.text.toString())) {
-                            Toast.makeText(this, "导入成功", Toast.LENGTH_SHORT).show()
-                            switchTab(0)
-                        } else Toast.makeText(this, "JSON 格式错误", Toast.LENGTH_SHORT).show()
-                    }.show()
-            },
-            primaryButton(this, "恢复默认") {
-                SettingsStore.reset()
-                switchTab(0)
-            }
-        ))
-        box.addView(io)
     }
 
     private fun buildRulesTab(box: LinearLayout) {

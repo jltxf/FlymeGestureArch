@@ -6,7 +6,6 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -79,13 +78,22 @@ internal fun editText(ctx: Context, value: String, hint: String = "", singleLine
         ).apply { setMargins(0, dp(ctx, 4f), 0, dp(ctx, 10f)) }
     }
 
-internal fun checkBox(ctx: Context, text: String, checked: Boolean, onChange: (Boolean) -> Unit) =
-    CheckBox(ctx).apply {
+/** 勾选栏统一改为开关按钮（Switch）样式，保持原有文字与颜色风格 */
+internal fun checkBox(ctx: Context, text: String, checked: Boolean, onChange: (Boolean) -> Unit): android.widget.Switch =
+    android.widget.Switch(ctx).apply {
         this.text = text
         isChecked = checked
         textSize = 14f
         setTextColor(AppUi.TEXT)
-        buttonTintList = ColorStateList.valueOf(AppUi.ACCENT)
+        thumbTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(AppUi.ACCENT, AppUi.STROKE)
+        )
+        trackTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(android.graphics.Color.argb(140, 150, 70, 62), AppUi.BORDER)
+        )
+        setPadding(0, dp(ctx, 8f), 0, dp(ctx, 8f))
         setOnCheckedChangeListener { _, v -> onChange(v) }
     }
 

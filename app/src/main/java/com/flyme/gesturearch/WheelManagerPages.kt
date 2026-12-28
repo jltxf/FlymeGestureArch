@@ -158,23 +158,6 @@ object WheelManagerPages {
 
     private fun outerLimit(activity: MainActivity): Int = ringLimits(activity).drop(1).sum()
 
-    /** ＋号入口：直接进入「添加图标」界面（动作设置 → 选择要触发的事件） */
-    private fun openAddIcon(activity: MainActivity) {
-        val s = SettingsStore.get()
-        // 优先填第 1 列（外侧环）：首环固定 7 个（与系统 7 个图标径向对齐），铺满后自动扩到 9 个的下一环；
-        // 第 3 列固定 3 个，一般通过「编辑轮盘内容」单独调整。
-        val limits = ringLimits(activity)
-        val outerCap = limits.drop(1).sum()
-        val zone = if (s.outerButtons.size < outerCap) ArcZone.OUTER else ArcZone.INNER
-        val list = s.buttonsFor(GestureSide.LEFT, zone)
-        val limit = if (zone == ArcZone.INNER) (limits.firstOrNull() ?: 3) else outerCap
-        if (list.size >= limit) {
-            Toast.makeText(activity, "轮盘已放满，请先删除或调整轮盘样式", Toast.LENGTH_SHORT).show()
-            return
-        }
-        ActionSetupPages.openActionSetup(activity, GestureSide.LEFT, zone, list.size, true)
-    }
-
     /**
      * 轮盘 - 默认 页全部内容（直接嵌入主界面「轮盘组」页，不再作为独立二级页）。
      * box 需为纵向 LinearLayout。
@@ -187,6 +170,55 @@ object WheelManagerPages {
             infoPage(activity, "轮盘组",
                 "当前使用「默认」轮盘组：左右侧系统手势、所有前台应用统一使用同一套图标，只按侧别镜像位置。\n\n以系统第 4 个图标所在射线为同心圆对齐基点：第 3 列 ${s.innerButtons.size} 个 · 第 2 列为系统 7 个图标 · 第 1 列 ${s.outerButtons.size} 个（首环 7 个，铺满扩到 9、11…）。")
         })
+
+        // 顶部主开关与校准：放在「轮盘组」一栏下方
+        val toggleCard = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 18f, activity)
+            setPadding(dp(activity, 20f), dp(activity, 8f), dp(activity, 20f), dp(activity, 8f))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
+        }
+        var suppressSwitch = false
+        val s0 = SettingsStore.get()
+        toggleCard.addView(checkBox(activity, "启用手势增强", s0.enabled) {
+            s0.enabled = it
+            SettingsStore.save()
+        })
+        lateinit var calibrateSwitch: android.widget.Switch
+        calibrateSwitch = checkBox(activity, "重新校准拱形（唤起一次系统手势）",
+            ArcCalibrator.isPending) { checked ->
+            if (suppressSwitch) return@checkBox
+            if (checked) {
+                ArcCalibrator.start { result ->
+                    suppressSwitch = true
+                    calibrateSwitch.isChecked = false
+                    suppressSwitch = false
+                    Toast.makeText(activity,
+                        if (result.ok) "拱形已微调并按新位置重绘" else "校准未完成，已保留当前参数",
+                        Toast.LENGTH_LONG).show()
+                }
+            } else {
+                ArcCalibrator.cancel()
+                Toast.makeText(activity, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
+            }
+        }
+        toggleCard.addView(calibrateSwitch)
+        lateinit var stopSwitch: android.widget.Switch
+        stopSwitch = checkBox(activity, "停止校准", false) { checked ->
+            if (suppressSwitch) return@checkBox
+            if (checked) {
+                suppressSwitch = true
+                stopSwitch.isChecked = false
+                suppressSwitch = false
+                calibrateSwitch.isChecked = false
+                ArcCalibrator.cancel()
+                Toast.makeText(activity, "已停止校准并收起提示条", Toast.LENGTH_SHORT).show()
+            }
+        }
+        toggleCard.addView(stopSwitch)
+        box.addView(toggleCard)
 
         box.addView(navCard(activity, "轮盘预览",
             "选择触发器并按实际触发区位置预览当前轮盘组；预览只显示已添加的图标，不显示＋号") {
@@ -218,23 +250,18 @@ object WheelManagerPages {
         }
         settingsCard.addView(titleRow)
         settingsCard.addView(TextView(activity).apply {
-            text = "在这里统一管理当前轮盘组的内容与外观。二级轮盘内容从一级编辑界面进入，二级轮盘样式仍可单独调整。"
+            text = "在这里统一管理当前轮盘组的内容与杂项设置。"
             textSize = 14f; setTextColor(SUB)
             setPadding(0, dp(activity, 4f), 0, dp(activity, 6f))
         })
         val inner = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(settingRow(activity, "编辑轮盘内容",
-            "进入轮盘编辑界面，增删图标、调整顺序，并从一级图标进入对应二级轮盘") {
+            "进入轮盘编辑界面，增删图标、调整顺序与清空全部图标") {
             openContent(activity)
         })
-        inner.addView(settingRow(activity, "一级轮盘样式",
-            "调整主轮盘的大小、偏移、圆角、矩形布局等视觉参数") { openPrimaryStyle(activity) })
-        inner.addView(settingRow(activity, "二级轮盘样式",
-            "调整第 1 列（外侧环）的环数与数量分布") { openSecondaryStyle(activity) })
         inner.addView(settingRow(activity, "杂项设置",
-            "调整轮盘提示、震动等辅助表现与收起手势的方式") {
-            infoPage(activity, "杂项设置",
-                "「取消系统手势方式」「点击空白延迟」「淡入动画」「绘制通道」等在「轮盘组」配置页中调整。")
+            "主开关与轮盘组几何、绘制通道、动画、点击空白与取消系统手势方式等") {
+            openMiscSettings(activity)
         })
         settingsCard.addView(inner)
         titleRow.setOnClickListener {
@@ -243,57 +270,6 @@ object WheelManagerPages {
             arrow.text = if (show) "⌃" else "⌄"
         }
         box.addView(settingsCard)
-
-        // 当前轮盘内容示意：已添加图标 + 大号＋号入口
-        val contentCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(ITEM, 16f, activity)
-            setPadding(dp(activity, 14f), dp(activity, 14f), dp(activity, 14f), dp(activity, 16f))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        contentCard.addView(TextView(activity).apply {
-            text = "当前轮盘内容（${s.innerButtons.size + s.outerButtons.size} 个）"
-            textSize = 15f; setTextColor(TEXT)
-        })
-        contentCard.addView(TextView(activity).apply {
-            text = "点＋号直接进入「添加图标」界面：选择要触发的事件 → 选择应用 → 保存"
-            textSize = 12f; setTextColor(SUB)
-            setPadding(0, dp(activity, 4f), 0, dp(activity, 10f))
-        })
-        val icons = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-        }
-        (s.innerButtons + s.outerButtons).take(6).forEach { action ->
-            val chip = FrameLayout(activity).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.rgb(252, 246, 243))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(activity, 48f), dp(activity, 48f)).apply {
-                    setMargins(0, 0, dp(activity, 10f), 0)
-                }
-            }
-            val appIcon = if (action.iconPackage.isNotBlank()) runCatching {
-                activity.packageManager.getApplicationIcon(action.iconPackage)
-            }.getOrNull() else null
-            chip.addView(if (appIcon != null) ImageView(activity).apply {
-                setImageDrawable(appIcon)
-                setPadding(dp(activity, 8f), dp(activity, 8f), dp(activity, 8f), dp(activity, 8f))
-            } else TextView(activity).apply {
-                text = action.icon.ifBlank { "✦" }; textSize = 20f; gravity = Gravity.CENTER
-                setTextColor(ACCENT)
-            }, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER
-            ))
-            icons.addView(chip)
-        }
-        icons.addView(circle(activity, 56f, Color.WHITE, "＋", ACCENT) { openAddIcon(activity) })
-        contentCard.addView(icons)
-        box.addView(contentCard)
 
         val footer = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -324,55 +300,23 @@ object WheelManagerPages {
             "系统图标弧外侧，首环固定 7 个并与系统 7 个图标径向对齐；超过 7 个自动扩到下一环且容量递增：${limits.drop(1).joinToString(" + ")}；已添加 ${s.outerButtons.size} / ${limits.drop(1).sum()} 个") {
             ActionSetupPages.openZoneManager(activity, GestureSide.LEFT, ArcZone.OUTER)
         })
+        box.addView(row(activity,
+            primaryButton(activity, "清空全部图标") {
+                s.innerButtons.clear()
+                s.outerButtons.clear()
+                SettingsStore.save()
+                Toast.makeText(activity, "已清空全部图标", Toast.LENGTH_SHORT).show()
+                openContent(activity)
+            }
+        ))
         box.addView(finishBar(activity))
         activity.showCustomPage(scroll)
     }
 
-    private fun openPrimaryStyle(activity: MainActivity) {
-        val s = SettingsStore.get()
-        val (scroll, box) = page(activity, "一级轮盘样式") { activity.closeCustomPage() }
-        val styleCard = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(CARD, AppUi.CARD_RADIUS, activity)
-            setPadding(dp(activity, 20f), dp(activity, 18f), dp(activity, 20f), dp(activity, 18f))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, dp(activity, 14f)) }
-            addView(TextView(activity).apply {
-                text = "第 1 / 3 列相对第 2 列（系统图标弧）的间距（1.0 = 系统相邻图标间距）"
-                textSize = 17f; setTextColor(TEXT)
-                setTypeface(null, Typeface.BOLD)
-            })
-            addView(TextView(activity).apply {
-                text = "第 2 列为系统手势绘制的 7 个图标；以第 4 个图标所在射线为基点，辅助图标在第 1 列（外侧）与第 3 列（内侧）同心对齐"
-                textSize = 13f; setTextColor(SUB)
-                setPadding(0, dp(activity, 6f), 0, dp(activity, 10f))
-            })
-            addView(seekRow(activity, "间距", (s.dualArcGapRings * 10).roundToInt(), 4, 30, " ×0.1") {
-                s.dualArcGapRings = it / 10f
-                SettingsStore.save()
-            })
-        }
-        box.addView(styleCard)
+    private fun openMiscSettings(activity: MainActivity) {
+        val (scroll, box) = page(activity, "杂项设置") { activity.closeCustomPage() }
+        activity.appendMiscSettings(box)
         box.addView(finishBar(activity, { SettingsStore.save() }))
-        activity.showCustomPage(scroll)
-    }
-
-    private fun openSecondaryStyle(activity: MainActivity) {
-        val s = SettingsStore.get()
-        val (scroll, box) = page(activity, "二级轮盘样式") { activity.closeCustomPage() }
-        fun option(title: String, desc: String, onClick: () -> Unit) =
-            box.addView(settingRow(activity, title, desc) {
-                onClick()
-                SettingsStore.save()
-                Toast.makeText(activity, "已应用：$title", Toast.LENGTH_SHORT).show()
-                openSecondaryStyle(activity)
-            })
-        option("第 1 列最多环数：${s.outerMaxRings} 环（点此 +1，最多 6）",
-            "首环固定 7 个，与系统 7 个图标一一径向对齐；超过 7 个扩到 9 个的下一环、再扩 11 个；实际环数由屏幕安全区自动收敛") {
-            s.outerMaxRings = (s.outerMaxRings % 6) + 1
-        }
-        box.addView(finishBar(activity))
         activity.showCustomPage(scroll)
     }
 }
