@@ -10,7 +10,6 @@ import moe.shizuku.server.IShizukuService
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -306,7 +305,13 @@ object ShizukuBridge {
         }
     }
 
-    fun readPfd(pfd: ParcelFileDescriptor): InputStream = FileInputStream(pfd.fileDescriptor)
+    /**
+     * 把 Shizuku 进程返回的管道包成输入流。
+     * 必须使用 AutoCloseInputStream 持有 ParcelFileDescriptor：若只取 fd 再包 FileInputStream，
+     * ParcelFileDescriptor 被 GC 回收时会由终结器关闭底层 fd，导致读取线程随机收到
+     * "read interrupted by close() on another thread" / EBADF，logcat 断流漏掉手势日志。
+     */
+    fun readPfd(pfd: ParcelFileDescriptor): InputStream = ParcelFileDescriptor.AutoCloseInputStream(pfd)
 
     fun toString(bytes: ByteArray): String = String(bytes, StandardCharsets.UTF_8)
 }

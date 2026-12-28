@@ -64,6 +64,8 @@ class LogcatMonitorService : Service() {
         foregroundTicker?.start()
         readerThread = Thread({
             var backoffMs = 1_000L
+            // 仅服务启动后的首条流需要 600ms 保护窗避免回放旧日志；自动重连时不再屏蔽，防止漏掉手势
+            var firstConnection = true
             while (!stopped) {
                 val settings = SettingsStore.get()
                 if (!ShizukuBridge.isPermissionGranted()) {
@@ -84,6 +86,8 @@ class LogcatMonitorService : Service() {
                 }
                 activeProcess = proc
                 backoffMs = 1_000L
+                val isFirstConnection = firstConnection
+                firstConnection = false
                 EventHub.log("logcat", "INFO", "开始监听缓冲区 [${settings.logBuffers}]（宽松匹配=${settings.logLooseMatch}）")
                 val errThread = Thread({
                     runCatching {
@@ -96,16 +100,17 @@ class LogcatMonitorService : Service() {
                             }
                     }
                 }, "flyme-logcat-stderr").apply { isDaemon = true; start() }
+                var reader: BufferedReader? = null
                 try {
                     val pfd = proc.getInputStream()
-                    val reader = BufferedReader(InputStreamReader(ShizukuBridge.readPfd(pfd), StandardCharsets.UTF_8))
+                    reader = BufferedReader(InputStreamReader(ShizukuBridge.readPfd(pfd), StandardCharsets.UTF_8))
                     var totalLines = 0
                     var windowLines = 0
                     var lastRawLogMs = 0L
                     var lastHeartbeatMs = System.currentTimeMillis()
                     val readerStartMs = lastHeartbeatMs
                     while (!stopped && !Thread.currentThread().isInterrupted) {
-                        val line = reader.readLine() ?: break
+                        val line = reader!!.readLine() ?: break
                         totalLines++
                         windowLines++
                         val now = System.currentTimeMillis()
@@ -117,8 +122,8 @@ class LogcatMonitorService : Service() {
                         val parsed = parseLogcatLine(line) ?: continue
                         val (tag, message) = parsed
                         val kind = GestureCoordinator.matchLogKind(tag, message, settings)
-                        if (kind != null && now - readerStartMs < 600L) {
-                            // 启动瞬间忽略可能残留的历史回放，防止刚点「启动日志监听」就误弹
+                        if (kind != null && isFirstConnection && now - readerStartMs < 600L) {
+                            // 仅启动瞬间忽略可能残留的历史回放，防止刚点「启动日志监听」就误弹
                             EventHub.log("logcat", "DEBUG", "启动保护窗内忽略 [$tag] ${message.take(160)}")
                         } else if (kind != null) {
                             EventHub.log("logcat", "MATCH", "[${kind.name}] [$tag] ${message.take(240)}")
@@ -134,11 +139,13 @@ class LogcatMonitorService : Service() {
                 } catch (e: Exception) {
                     if (!stopped) EventHub.log("logcat", "WARN", "logcat 流中断：${e.message}")
                 } finally {
+                    // 显式关闭 reader（AutoCloseInputStream 会一并关闭底层 ParcelFileDescriptor），避免 fd 泄漏
+                    runCatching { reader?.close() }
                     errThread.interrupt()
                     runCatching { proc.destroy() }
                     activeProcess = null
                 }
-                if (!stopped) sleepInterruptible(1_200L)
+                if (!stopped) sleepInterruptible(400L)
             }
         }, "flyme-logcat-reader").apply { isDaemon = true }
         readerThread?.start()
