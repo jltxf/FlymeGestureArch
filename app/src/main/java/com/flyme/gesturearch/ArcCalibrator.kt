@@ -22,6 +22,19 @@ import kotlin.math.sqrt
 object ArcCalibrator {
     data class Result(val ok: Boolean, val message: String, val pointCount: Int = 0)
 
+    /** 原生手势面板探测结果：窗口节点数、图标簇数量、最大簇点数与实测系统弧几何 */
+    data class PanelProbe(
+        val nodes: Int, val clusters: Int, val maxCluster: Int, val arcLike: Boolean = false,
+        val fit: ArcLayout.SystemArcFit? = null
+    ) {
+        /**
+         * 只按簇点数判断不够：面板退出后系统窗口仍会出现其他成组同尺寸节点
+         * （实测 3 簇 / 13 点，以及切换应用瞬间 2 簇 / 5 点），都会被误判为面板仍在。
+         * 必须以「N-1~N 个同尺寸节点组成符合系统面板几何的弧」作为存在条件。
+         */
+        val present: Boolean get() = arcLike
+    }
+
     private data class NodeSample(
         val center: PointF, val w: Float, val h: Float,
         val cls: String, val text: String, val pkg: String
@@ -47,9 +60,6 @@ object ArcCalibrator {
     /** 运行态几何就绪回调：新方案 B 在「绘制轮盘组之前」等待此回调 */
     @Volatile private var autoReadyCallback: ((ArcLayout.ArcGeometry) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
-    @Volatile private var cachedNodes: List<NodeSample> = emptyList()
-    @Volatile private var cachedAtMs = 0L
-    @Volatile private var cachedScreen = 0 to 0
 
     val isPending: Boolean get() = armed
     val statusText: String get() = lastStatus
@@ -103,11 +113,42 @@ object ArcCalibrator {
         return best to bestN
     }
 
-    private fun rememberNodes(nodes: List<NodeSample>, sw: Int, sh: Int) {
-        cachedNodes = nodes
-        cachedAtMs = System.currentTimeMillis()
-        cachedScreen = sw to sh
+    /**
+     * 探测当前无障碍窗口树中是否仍有 Flyme 原生手势面板（#1 面板退出探测）。
+     * 先扫 systemui / systemuitools 窗口，未命中再扫全部窗口；返回 null 表示无障碍无法读取，
+     * 调用方不应据此判为「已消失」。
+     *
+     * 严格只读：此处得到的节点与拟合结果仅用于判断面板是否存在，
+     * 绝不写回 ArcLayout.liveGeometry、ArcMemory，也不触发重绘，以遵守新方案 B「绘制后锁定不重绘」。
+     */
+    fun probeSystemPanel(): PanelProbe? {
+        val service = currentService ?: return null
+        return try {
+            val (sw, sh) = OverlayController.screenSize(App.appContext)
+            if (sw <= 0 || sh <= 0) return null
+            val density = App.appContext.resources.displayMetrics.density
+            val iconCount = SettingsStore.get().systemIconCount.takeIf { it in 4..16 } ?: 7
+            val minPoints = (iconCount - 1).coerceAtLeast(4)
+            val sysNodes = collectAccessibilityNodes(service, onlySystemUi = true)
+            var nodes = sysNodes
+            var clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+            var fit = bestFit(clusters, sw, sh, minPoints = minPoints, iconCount = iconCount)
+            if (fit == null) {
+                nodes = collectAccessibilityNodes(service, onlySystemUi = false)
+                clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+                fit = bestFit(clusters, sw, sh, minPoints = minPoints, iconCount = iconCount)
+            }
+            val best = clusters.maxByOrNull { it.size }
+            val arcLike = best != null && best.size in minPoints..(iconCount + 1) &&
+                fit != null && fit.pointCount in minPoints..iconCount
+            PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike, fit)
+        } catch (_: Throwable) {
+            null
+        }
     }
+
+    /** 兼容旧调用：面板是否存在（无法读取时返回 null） */
+    fun hasSystemPanelNow(): Boolean? = probeSystemPanel()?.present
 
     /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别系统图标 */
     fun start(onResult: ((Result) -> Unit)? = null) {
@@ -262,7 +303,6 @@ object ArcCalibrator {
                 source = "Shell uiautomator"
             }
         }
-        rememberNodes(nodes, screenW, screenH)
         val clusters = arcPointClusters(nodes, screenW, screenH, density)
         val settings = SettingsStore.get()
         // 首次校准时读取系统手势实际画出的图标数量；之后沿用记录的数量做等距槽位拟合
@@ -355,8 +395,6 @@ object ArcCalibrator {
     /** 原生面板收起时清空本次运行态几何，避免残留到下一次不同方向/不同机型的绘制 */
     fun clearLiveGeometry() {
         ArcLayout.liveGeometry = null
-        cachedNodes = emptyList()
-        cachedAtMs = 0L
     }
 
     /** 一键抓取当前原生面板节点特征，用于定位 Flyme 真实按钮节点 */

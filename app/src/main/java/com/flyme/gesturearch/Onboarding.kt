@@ -64,7 +64,7 @@ object Onboarding {
             addView(label(activity,
                 "请按顺序完成全部权限（应用列表与无障碍均为必需），随后唤出一次 Flyme 原生手势，本 App 会读取系统实际画出的图标数量与位置，记住圆心、半径与弧度。", 12f))
             addView(label(activity,
-                "手势出现/消失完全由系统日志判定；无障碍只用于绘制前采样系统图标几何，不参与显隐判定。", 12f))
+                "手势出现、左右与方向切换由系统日志判定；无障碍用于绘制前采样系统图标几何，并兜底探测原生面板退出（只收起、不重绘）。", 12f))
         })
 
         // ① Shizuku
@@ -103,7 +103,7 @@ object Onboarding {
 
         // ④ 无障碍（强制要求，不提供跳过）
         val s4 = stepCard(activity, 4, "开启无障碍服务（必需）",
-            "首次与横竖屏切换时读取系统手势画出的图标节点，在绘制轮盘组之前采样圆心、半径与弧度；同时作为悬浮窗绘制回退通道。必须开启。")
+            "首次与横竖屏切换时读取系统手势画出的图标节点，在绘制轮盘组之前采样圆心、半径与弧度；轮盘显示后兜底探测原生面板退出并同步收起；同时作为悬浮窗绘制回退通道。必须开启。")
         s4.action.text = "开启无障碍"
         s4.action.setOnClickListener {
             activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

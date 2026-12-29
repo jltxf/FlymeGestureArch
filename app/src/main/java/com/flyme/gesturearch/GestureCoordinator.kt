@@ -15,10 +15,24 @@ import kotlin.math.roundToInt
  * 4) PANEL_GONE / onDisplayChanged -> 原生面板结束或屏幕方向变化时同步收起；
  *    方向变化会清空运行态几何并强制在下次绘制前重新采样。
  *
- * 无障碍服务只用于「首次/方向变化后采样系统图标几何」，不参与任何显隐判定。
+ * 无障碍服务职责（按用户选择保留）：
+ * - 绘制前系统图标几何采样（首次/方向变化）；
+ * - 原生面板退出探测：轮盘显示后监测原生图标弧是否消失，作为日志收起规则之外的兜底；
+ * - 原生按钮点击兜底收起、前台包名诊断、无障碍悬浮窗绘制回退、动作执行与读屏、Shell 节点兜底。
+ * 显示与左右/方向判定仍完全由日志负责，绘制后锁定不重绘。
  */
 object GestureCoordinator {
     private const val GEOMETRY_WAIT_TIMEOUT_MS = 280L
+    // 原生面板退出探测参数（#1）
+    private const val PANEL_WATCH_INTERVAL_MS = 220L
+    private const val PANEL_WATCH_MAX_MS = 15_000L
+    private const val PANEL_WATCH_MISS_LIMIT = 2
+    /** 单次无障碍节点探测的最长等待时间，超时即丢弃并重试 */
+    private const val PANEL_PROBE_TIMEOUT_MS = 900L
+    /** 连续探测超时达到该次数后停止监测 */
+    private const val PANEL_PROBE_TIMEOUT_LIMIT = 3
+    private const val PANEL_PROBE_RETRY_DELAY_MS = 150L
+    private const val PANEL_PROBE_LOG_INTERVAL_MS = 1_000L
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var side: GestureSide? = null
@@ -43,6 +57,16 @@ object GestureCoordinator {
     private var hideRunnable: Runnable? = null
     private var blankCloseRunnable: Runnable? = null
     private var sideRecoveryRunnable: Runnable? = null
+    // 轮盘显示期间监测原生手势面板是否仍在（面板退出时同步收起轮盘）
+    private var panelWatchGen = 0
+    private var panelProbeToken = 0
+    private var panelSeen = false
+    private var panelMissCount = 0
+    private var panelTimeoutCount = 0
+    private var panelChecking = false
+    private var panelWatchStartMs = 0L
+    private var panelLastProbeLogMs = 0L
+    private var panelLastPresent: Boolean? = null
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
 
@@ -75,6 +99,100 @@ object GestureCoordinator {
         showTimeoutRunnable = null
     }
 
+    /** 停止原生面板存在性监测（轮盘收起、切换或停止监听时调用） */
+    private fun stopPanelWatch() {
+        panelWatchGen++
+        panelProbeToken++
+        panelChecking = false
+        panelSeen = false
+        panelMissCount = 0
+        panelTimeoutCount = 0
+    }
+
+    /**
+     * 轮盘显示后开始监测原生手势面板节点（#1 面板退出探测）：
+     * 面板被点击/取消/超时收起时，无障碍窗口树里的系统图标节点会消失，此时同步收起轮盘。
+     * 依赖无障碍服务作为补充信号；无法读取节点时仍由「点击空白」等日志规则兜底。
+     * 注意：只读节点判断存在性，不修改运行态几何、不触发重绘。
+     */
+    private fun startPanelWatch() {
+        stopPanelWatch()
+        if (!ArcCalibrator.hasAccessibilityService()) {
+            EventHub.log("手势", "DEBUG", "无障碍未连接，不监测原生面板退出（仍由日志规则收起）")
+            return
+        }
+        panelLastProbeLogMs = 0L
+        panelLastPresent = null
+        val gen = ++panelWatchGen
+        panelWatchStartMs = System.currentTimeMillis()
+        handler.postDelayed({ pollPanelWatch(gen) }, PANEL_WATCH_INTERVAL_MS)
+    }
+
+    private fun pollPanelWatch(gen: Int) {
+        if (gen != panelWatchGen) return
+        if (System.currentTimeMillis() - panelWatchStartMs > PANEL_WATCH_MAX_MS) {
+            EventHub.log("手势", "DEBUG", "原生面板监测结束（超过 ${PANEL_WATCH_MAX_MS}ms）")
+            stopPanelWatch()
+            return
+        }
+        if (panelChecking) {
+            handler.postDelayed({ pollPanelWatch(gen) }, 80L)
+            return
+        }
+        panelChecking = true
+        val token = ++panelProbeToken
+        // 读取无障碍节点可能被系统 binder 阻塞：超时未返回则丢弃本次，否则 panelChecking 会永久卡在 true
+        handler.postDelayed({
+            if (gen != panelWatchGen || token != panelProbeToken || !panelChecking) return@postDelayed
+            panelChecking = false
+            panelProbeToken++ // 让迟到的旧探测结果失效
+            panelTimeoutCount++
+            EventHub.log("手势", "DEBUG",
+                "原生面板探测超时（${PANEL_PROBE_TIMEOUT_MS}ms 未返回，第 ${panelTimeoutCount} 次）")
+            if (panelTimeoutCount >= PANEL_PROBE_TIMEOUT_LIMIT) {
+                EventHub.log("手势", "DEBUG", "原生面板探测连续超时，停止退出监测（仍由日志规则收起）")
+                stopPanelWatch()
+                return@postDelayed
+            }
+            handler.postDelayed({ pollPanelWatch(gen) }, PANEL_PROBE_RETRY_DELAY_MS)
+        }, PANEL_PROBE_TIMEOUT_MS)
+        Thread {
+            val probe = ArcCalibrator.probeSystemPanel()
+            handler.post {
+                if (gen != panelWatchGen || token != panelProbeToken) return@post
+                panelChecking = false
+                if (probe == null) {
+                    EventHub.log("手势", "DEBUG", "读取原生面板节点失败，停止面板退出监测（仍由日志规则收起）")
+                    stopPanelWatch()
+                    return@post
+                }
+                panelTimeoutCount = 0
+                val present = probe.present
+                val nowMs = System.currentTimeMillis()
+                if (panelLastPresent != present || nowMs - panelLastProbeLogMs >= PANEL_PROBE_LOG_INTERVAL_MS) {
+                    panelLastPresent = present
+                    panelLastProbeLogMs = nowMs
+                    EventHub.log("手势", "DEBUG",
+                        (if (present) "原生面板探测：存在" else "原生面板探测：已消失") +
+                            "（系统节点 ${probe.nodes} 个，图标簇 ${probe.clusters} 个，最大簇 ${probe.maxCluster} 点）")
+                }
+                if (present) {
+                    if (!panelSeen) EventHub.log("手势", "DEBUG", "原生手势面板节点存在，开始跟随其退出")
+                    panelSeen = true
+                    panelMissCount = 0
+                } else if (panelSeen) {
+                    panelMissCount++
+                    if (panelMissCount >= PANEL_WATCH_MISS_LIMIT) {
+                        onPanelGone("无障碍检测到原生手势面板消失")
+                        return@post
+                    }
+                }
+                val nextDelay = if (panelSeen && !present) 90L else PANEL_WATCH_INTERVAL_MS
+                handler.postDelayed({ pollPanelWatch(gen) }, nextDelay)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     /**
      * 纯日志 + 系统屏幕宽高判断方向是否变化（含旋转/分辨率变化）。
      * 变化时清空运行态几何并标记需重新采样，确保新方向不会沿用旧方向几何直接绘制。
@@ -100,11 +218,14 @@ object GestureCoordinator {
         return !first
     }
 
-    /** 无障碍服务连接/断开：登记悬浮窗绘制通道并同步几何采样实例 */
+    /** 无障碍服务连接/断开：登记悬浮窗绘制通道、几何采样实例与面板退出探测 */
     fun registerService(service: AccessibilityService?) {
         OverlayController.registerFallbackService(service)
         ArcCalibrator.registerService(service)
-        if (service == null) EventHub.log("无障碍", "INFO", "无障碍服务已断开")
+        if (service == null) {
+            stopPanelWatch()
+            EventHub.log("无障碍", "INFO", "无障碍服务已断开，停止原生面板退出探测")
+        }
     }
 
     /** 日志监听停止：清空状态并收起增强按钮 */
@@ -256,6 +377,8 @@ object GestureCoordinator {
                 }
             }.also { handler.postDelayed(it, delay) }
         }
+        // #1 面板退出探测：跟随原生面板节点消失同步收起（只读，不重绘）
+        startPanelWatch()
     }
 
     /**
@@ -351,6 +474,7 @@ object GestureCoordinator {
 
     /** 统一收起：清运行态几何与待绘制任务，但保留 ArcMemory 持久化几何供连续同方向快速恢复 */
     private fun finishGesture(reason: String) {
+        stopPanelWatch()
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
