@@ -80,7 +80,7 @@ object ArcCalibrator {
 
     /**
      * 从候选簇中选出最可信的系统 7 图标弧：逐簇做圆心/半径/角度/7 槽等距校验，
-     * 横屏侧边弧与竖屏底角弧由 ArcLayout.fitSystemArcDetailed 按方向分别校验。
+     * 横竖屏统一按底角同心圆弧校验（由 ArcLayout.fitSystemArc 统一处理）。
      */
     private fun bestFit(
         clusters: List<List<PointF>>, sw: Int, sh: Int, minPoints: Int = 7
@@ -347,6 +347,13 @@ object ArcCalibrator {
             if (pending != null && geometryClose(pending, geo)) return
             pendingAutoGeo = geo
             ArcLayout.liveGeometry = geo
+            // 首次绘制已按「兜底几何」落位：若实测几何与兜底几乎一致，则保持当前绘制不重绘，
+            // 避免每次唤出手势都出现一次「先画在错位处、再跳回正确处」的闪烁。
+            val fallback = ArcLayout.defaultGeometry(SettingsStore.get(), screenW, screenH)
+            if (geometryClose(geo, fallback)) {
+                EventHub.log("校准", "INFO", "实时弧线定位：$detail；与兜底几何一致，保持当前绘制不重绘")
+                return
+            }
             EventHub.log("校准", "INFO", "实时弧线定位：$detail；已按新几何重绘列一/列三/扩张环")
             OverlayController.refreshGeometry()
             return
@@ -498,13 +505,11 @@ object ArcCalibrator {
         if (nodes.isEmpty()) return emptyList()
         val minPx = 24f * density
         val maxPx = 72f * density
-        // 竖屏图标在下半屏底角弧；横屏图标沿左右侧边竖向分布，纵向范围需覆盖整个屏幕高度
-        val landscape = ArcLayout.isLandscape(screenW, screenH)
-        val yMinRatio = if (landscape) 0.02f else 0.35f
+        // 系统手势（单手模式）横竖屏都从屏幕左右下角滑出，7 个图标位于屏幕下半区的底角弧内
         val iconSized = nodes.filter { n ->
             n.w in minPx..maxPx && n.h in minPx..maxPx &&
                 n.w / n.h in 0.62f..1.6f &&
-                n.center.y >= screenH * yMinRatio && n.center.y <= screenH * 1.01f &&
+                n.center.y >= screenH * 0.30f && n.center.y <= screenH * 1.01f &&
                 n.center.x >= -40f && n.center.x <= screenW + 40f
         }
         if (iconSized.size < 4) return emptyList()

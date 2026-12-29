@@ -114,7 +114,8 @@ object OverlayController {
     }
 
     private fun showInternal(context: Context, side: GestureSide, actions: List<QuickAction>,
-                              detectedCenters: List<PointF>?, preview: Boolean = false) {
+                              detectedCenters: List<PointF>?, preview: Boolean = false,
+                              skipIntro: Boolean = false) {
         val settings = SettingsStore.get()
         if (!settings.enabled) return
         lastActions = actions
@@ -172,7 +173,7 @@ object OverlayController {
         for (item in pending) {
             val btn = item.view
             btn.visibility = View.VISIBLE
-            if (settings.animationDurationMs > 0L) {
+            if (!skipIntro && settings.animationDurationMs > 0L) {
                 btn.alpha = 0f
                 btn.scaleX = 0.9f
                 btn.scaleY = 0.9f
@@ -229,12 +230,13 @@ object OverlayController {
         }
     }
 
-    /** 几何参数自动更新后，已显示的增强按钮立即按新圆心/半径/角度重绘（不改变显隐状态机） */
+    /** 几何参数自动更新后，已显示的增强按钮立即按新圆心/半径/角度重绘（不改变显隐状态机）。
+     *  重绘不重放入场动画，避免「先错位、再闪跳回正确处」的可见闪烁。 */
     fun refreshGeometry() {
         runOnMain {
             val side = lastSide ?: return@runOnMain
             if (!isShowing) return@runOnMain
-            showInternal(App.appContext, side, lastActions, lastDetectedCenters, lastPreview)
+            showInternal(App.appContext, side, lastActions, lastDetectedCenters, lastPreview, skipIntro = true)
         }
     }
 

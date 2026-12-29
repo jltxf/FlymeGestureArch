@@ -14,8 +14,10 @@ import kotlin.math.sqrt
 
 /**
  * 拱形几何：
- * - 默认值来自 1368x3192 真机实测的系统手势 7 个图标（圆心在左下角内侧下方，约 H-22px，
- *   半径约 0.60W，跨度约 74°）；不同机型/系统版本可在唤出手势时通过无障碍节点自动重新拟合。
+ * - 系统手势（单手模式）无论横屏还是竖屏，都从屏幕左右下角滑出，7 个图标沿底角同心圆弧排列；
+ *   默认值来自 1368x3192 真机实测（圆心在左下角内侧下方，半径约 0.62×短边，角度约 -81°~-9°）。
+ * - 每次唤出手势时，由无障碍节点实测这 7 个图标中心，最小二乘拟合圆心/半径/弧度，
+ *   再据此推导列一（外侧）、列三（内侧）及扩张环的半径与弧度，横竖屏与不同屏幕比例共用同一套算法。
  * - 第 2 列 = 系统手势绘制的 7 个图标，第 3 列（内侧）固定 3 个、第 1 列（外侧）首环 7 个，
  *   均以系统第 4 个图标所在射线为对称基点，左右侧沿屏幕竖轴镜像。
  */
@@ -74,21 +76,20 @@ object ArcLayout {
      * 「逐点安全区判定」把首环 7 个槽位砍到只剩 1 个（实机日志：第 1 列 1/4）。
      * 参数不合理时回退到 Tasker 六点标定的默认拱形，保证三列同心圆始终成立。
      */
-    /** 横屏是否为侧边竖向弧（横屏时系统 7 图标沿屏幕左右侧边展开） */
+    /** 横屏判断：横屏时系统手势同样从屏幕左右下角滑出（底角弧），几何与竖屏共用同一套底角约束 */
     fun isLandscape(screenW: Int, screenH: Int): Boolean = screenW > screenH
 
-    /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内（横竖屏分别校验） */
+    /**
+     * 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内。
+     * 横屏与竖屏统一按「底角同心圆弧」校验：圆心在屏幕底边（左下/右下角），
+     * 半径按短边缩放，角度从底边向上、向屏幕内侧展开（约 -81°~-9°）。
+     */
     fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
         val base = baseSize(screenW, screenH)
         val span = geo.endAngle - geo.startAngle
         val spanOk = span in 40f..125f
-        val centerOk = if (isLandscape(screenW, screenH)) {
-            geo.cx in (-0.45f * base)..(0.25f * base) &&
-                geo.cy in (0.20f * screenH)..(0.80f * screenH)
-        } else {
-            geo.cx in (-0.55f * base)..(0.30f * base) &&
-                geo.cy in (0.60f * screenH)..(1.30f * screenH)
-        }
+        val centerOk = geo.cx in (-0.55f * base)..(0.30f * base) &&
+            geo.cy in (0.60f * screenH)..(1.30f * screenH)
         val radiusOk = geo.radius in (0.35f * base)..(1.15f * base)
         return spanOk && centerOk && radiusOk
     }
@@ -105,14 +106,10 @@ object ArcLayout {
         return fallbackGeometry(screenW, screenH)
     }
 
-    /** 无障碍节点不可用时的兜底几何：竖屏沿用 Tasker 标定，横屏用侧边弧实测比例 */
+    /** 无障碍节点不可用时的兜底几何：横竖屏统一用底角同心圆（圆心在屏幕底边、半径按短边缩放） */
     private fun fallbackGeometry(screenW: Int, screenH: Int): ArcGeometry {
         val base = baseSize(screenW, screenH)
-        return if (isLandscape(screenW, screenH)) {
-            ArcGeometry(-0.152f * base, 0.502f * screenH, 0.786f * base, -30f, 30f)
-        } else {
-            ArcGeometry(0f, screenH.toFloat(), 0.62f * base, -81f, -9f)
-        }
+        return ArcGeometry(0f, screenH.toFloat(), 0.62f * base, -81f, -9f)
     }
 
     private data class RingPlan(
@@ -352,11 +349,10 @@ object ArcLayout {
         if (inliers.size < 4) return null to "剔除离群后点数不足(${inliers.size})"
         val (cx, cy, radius) = fit
         val base = baseSize(screenW, screenH)
-        val landscape = isLandscape(screenW, screenH)
-        if (cx !in (if (landscape) -0.45f else -0.55f) * base..(if (landscape) 0.25f else 0.30f) * base) {
+        if (cx !in (-0.55f * base)..(0.30f * base)) {
             return null to "圆心X越界(${cx.roundToInt()})"
         }
-        if (cy !in (if (landscape) 0.20f else 0.60f) * screenH..(if (landscape) 0.80f else 1.30f) * screenH) {
+        if (cy !in (0.60f * screenH)..(1.30f * screenH)) {
             return null to "圆心Y越界(${cy.roundToInt()})"
         }
         if (radius !in (0.35f * base)..(1.15f * base)) return null to "半径越界(${radius.roundToInt()})"
@@ -367,13 +363,12 @@ object ArcLayout {
         val angles = inliers.map {
             Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
         }.sorted()
-        if (if (landscape) angles.first() < -75f || angles.last() > 75f
-            else angles.first() < -110f || angles.last() > 25f) {
+        if (angles.first() < -110f || angles.last() > 25f) {
             return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
         }
         val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
         val (a0, step, slotResidual) = slotFit
-        if (step !in 6f..(if (landscape) 20f else 22f)) return null to "步长异常(${step}°)"
+        if (step !in 6f..22f) return null to "步长异常(${step}°)"
         val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
         val geo = ArcGeometry(cx, cy, radius, a0, end)
         if (!isReasonableGeometry(geo, screenW, screenH)) return null to "几何超出合理范围"
@@ -444,8 +439,6 @@ object ArcLayout {
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
-        // 横屏时短边为屏幕高度：兜底按侧边弧实测比例，圆心 X 与半径按短边缩放
-        if (isLandscape(screenW, screenH)) return fallbackGeometry(screenW, screenH)
         val base = baseSize(screenW, screenH)
         return ArcGeometry(
             cx = base * settings.arcCenterXRatio,
