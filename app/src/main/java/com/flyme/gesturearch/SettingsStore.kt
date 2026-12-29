@@ -22,6 +22,7 @@ object SettingsStore {
     private const val KEY_FIRST_RING_SEVEN = "first_ring_seven_v9"
     private const val KEY_GEOMETRY_V10 = "geometry_v10"
     private const val KEY_ICON_LINE_ART = "action_icons_v11"
+    private const val KEY_LANDSCAPE_GEOMETRY_V12 = "landscape_geometry_v12"
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
     private const val KEY_LOG_PRINT = "log_print_enabled_v1"
@@ -178,6 +179,19 @@ object SettingsStore {
                 save(cached)
                 EventHub.log("设置", "INFO", "已把 $migrated 个默认动作图标替换为内置线性图标")
             }
+        }
+        // V12：横屏系统图标弧实测为「圆心(-0.152×短边, 0.502×高)、半径 0.786×短边、-30°~30° 每 10° 一个」，
+        // 覆盖 1.1.18/1.1.19 写入的横屏自动校准值，避免旧参数残留导致轮盘与系统图标重叠
+        if (!prefs.getBoolean(KEY_LANDSCAPE_GEOMETRY_V12, false)) {
+            cached.landscapeCalibrated = false
+            cached.landscapeArcCenterXRatio = -0.152f
+            cached.landscapeArcCenterYRatio = 0.502f
+            cached.landscapeArcRadiusRatio = 0.786f
+            cached.landscapeArcStartAngle = -30.0f
+            cached.landscapeArcEndAngle = 30.0f
+            prefs.edit().putBoolean(KEY_LANDSCAPE_GEOMETRY_V12, true).apply()
+            save(cached)
+            EventHub.log("设置", "INFO", "横屏几何已更新为系统实测规格（圆心(-0.152×短边,0.502×高)、半径 0.786×短边、-30°~30°）")
         }
     }
 

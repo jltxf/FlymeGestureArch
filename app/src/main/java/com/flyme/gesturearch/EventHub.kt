@@ -31,8 +31,11 @@ object EventHub {
     fun log(source: String, kind: String, text: String) {
         if (!printEnabled) return
         val entry = LogEntry(source = source, kind = kind, text = text)
-        while (logs.size >= 200) logs.pollFirst()
-        logs.addLast(entry)
+        // 多线程日志并发写入时 size 检查与 addLast 之间可能出现竞争，导致 Deque full 崩溃；
+        // 用 offerLast + 同步块保证满队列时丢弃最旧一条而不是抛异常。
+        synchronized(logs) {
+            while (!logs.offerLast(entry)) logs.pollFirst()
+        }
         emit(GestureEvent.LogLine(source, text, kind != "RAW"))
     }
 

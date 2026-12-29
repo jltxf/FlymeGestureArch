@@ -45,6 +45,7 @@ object GestureCoordinator {
     private var hideRunnable: Runnable? = null
     private var blankCloseRunnable: Runnable? = null
     private var sideRecoveryRunnable: Runnable? = null
+    private var triggerCheckRunnable: Runnable? = null
     // 轮盘显示期间监测原生手势面板是否仍在（面板退出时同步收起轮盘）
     private var panelWatchGen = 0
     private var panelProbeToken = 0
@@ -79,6 +80,11 @@ object GestureCoordinator {
         sideRecoveryRunnable = null
     }
 
+    private fun cancelTriggerCheck() {
+        triggerCheckRunnable?.let { handler.removeCallbacks(it) }
+        triggerCheckRunnable = null
+    }
+
     /** 停止原生面板存在性监测（轮盘收起、切换或停止监听时调用） */
     private fun stopPanelWatch() {
         panelWatchGen++
@@ -87,6 +93,7 @@ object GestureCoordinator {
         panelSeen = false
         panelMissCount = 0
         panelTimeoutCount = 0
+        cancelTriggerCheck()
     }
 
     /**
@@ -154,7 +161,7 @@ object GestureCoordinator {
                     panelLastProbeLogMs = nowMs
                     EventHub.log("手势", "DEBUG",
                         (if (present) "原生面板探测：存在" else "原生面板探测：已消失") +
-                            "（系统节点 ${probe.nodes} 个，图标簇 ${probe.clusters} 个，最大簇 ${probe.maxCluster} 点）")
+                            "（系统节点 ${probe.nodes} 个，图标簇 ${probe.clusters} 个，最大簇 ${probe.maxCluster} 点，弧校验 ${probe.arcLike}）")
                 }
                 if (present) {
                     if (!panelSeen) EventHub.log("手势", "DEBUG", "原生手势面板节点存在，开始跟随其退出")
@@ -453,6 +460,31 @@ object GestureCoordinator {
         clearSide()
         OverlayController.dismiss(immediate = true)
         EventHub.log("手势", "INFO", "[$reason] -> 原生手势面板结束，同步收起增强按钮")
+    }
+
+    /**
+     * 抬手触发系统手势（notifyGestureTriggered supportGesture=[6]）本身不是面板退出信号，
+     * 但原生面板随后通常会收起。若轮询此前未能确认面板存在（panelSeen=false），
+     * 延迟 600ms 主动探测一次，确认面板已不在时同步收起轮盘，作为无障碍轮询的兜底。
+     */
+    fun onGestureTriggered() {
+        if (!OverlayController.isShowing || panelSeen) return
+        cancelTriggerCheck()
+        triggerCheckRunnable = Runnable {
+            triggerCheckRunnable = null
+            if (!OverlayController.isShowing || panelSeen) return@Runnable
+            Thread {
+                val probe = ArcCalibrator.probeSystemPanel()
+                handler.post {
+                    if (!OverlayController.isShowing || panelSeen) return@post
+                    if (probe != null && !probe.present) {
+                        EventHub.log("手势", "DEBUG",
+                            "抬手触发后探测原生面板已消失（系统节点 ${probe.nodes} 个，最大簇 ${probe.maxCluster} 点）")
+                        onPanelGone("系统手势已触发且原生面板消失")
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+        }.also { handler.postDelayed(it, 600L) }
     }
 
     enum class MatchKind { SIDE, STOP, BLANK, PANEL_GONE }

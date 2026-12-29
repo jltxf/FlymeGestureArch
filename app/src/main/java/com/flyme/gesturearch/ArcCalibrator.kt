@@ -83,11 +83,15 @@ object ArcCalibrator {
             val (sw, sh) = OverlayController.screenSize(App.appContext)
             if (sw <= 0 || sh <= 0) return null
             val density = App.appContext.resources.displayMetrics.density
-            val nodes = collectAccessibilityNodes(service, onlySystemUi = true)
-            val clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+            // 横屏原生面板节点可能挂在其他窗口（不限 systemui），因此扫描全部窗口；
+            // 只有严格通过 6~7 点系统弧几何校验的簇才算面板存在，普通应用图标不会误判。
+            val nodes = collectAccessibilityNodes(service, onlySystemUi = false)
+            val clusters = if (nodes.size < 4) emptyList()
+                           else arcPointClusters(nodes, sw, sh, density, preferSystemUi = false)
             val best = clusters.maxByOrNull { it.size }
-            // 原生面板的 7 个图标构成屏幕下角的同心圆弧；只有簇点数与几何同时满足才算面板存在
-            val arcLike = best != null && best.size in 6..7 && ArcLayout.fitSystemArc(best, sw, sh) != null
+            val arcLike = clusters.any { pts ->
+                pts.size in 6..7 && ArcLayout.fitSystemArcDetailed(pts, sw, sh).first != null
+            }
             PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike)
         } catch (_: Throwable) {
             null
@@ -468,7 +472,8 @@ object ArcCalibrator {
      * 旧实现因此只拿到 4 个点导致校准一直失败。这里返回整簇，由 fitSystemArc 按整体重心判断侧别。
      */
     private fun arcPointClusters(
-        nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float
+        nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float,
+        preferSystemUi: Boolean = true
     ): List<List<PointF>> {
         if (nodes.isEmpty()) return emptyList()
         val minPx = 24f * density
@@ -483,7 +488,7 @@ object ArcCalibrator {
         }
         if (iconSized.size < 4) return emptyList()
         val sysUi = iconSized.filter { isSystemUiPackage(it.pkg) }
-        val pool = if (sysUi.size >= 4) sysUi else iconSized
+        val pool = if (preferSystemUi && sysUi.size >= 4) sysUi else iconSized
         val clusters = ArrayList<List<PointF>>()
         val seen = HashSet<String>()
         for (seed in pool) {
@@ -505,6 +510,6 @@ object ArcCalibrator {
             val key = pts.joinToString(";") { "${it.x.roundToInt()},${it.y.roundToInt()}" }
             if (seen.add(key)) clusters.add(pts)
         }
-        return clusters.sortedByDescending { it.size }.take(6)
+        return clusters.sortedByDescending { it.size }.take(if (preferSystemUi) 6 else 12)
     }
 }

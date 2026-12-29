@@ -97,11 +97,13 @@ data class AppSettings(
     var arcEndAngle: Float = -9.0f,           // 系统第 7 个图标角度（中点正好是第 4 个 -45°）
     // 横屏系统手势弧在屏幕左右边缘竖向排列，与竖屏底角弧几何完全不同，独立保存校准结果
     var landscapeCalibrated: Boolean = false,
-    var landscapeArcRadiusRatio: Float = 0.74f,
-    var landscapeArcCenterXRatio: Float = -0.09f,
-    var landscapeArcCenterYRatio: Float = 0.54f,
-    var landscapeArcStartAngle: Float = -36.0f,
-    var landscapeArcEndAngle: Float = 36.0f,
+    // 横屏 3192x1368 真机截图中 4 个系统图标精确拟合：圆心(-207.75,686.97) 半径 1074.89px、
+    // 每 10° 一个（左侧坐标系 -30°~30°）；按短边 1368 归一化即 cx=-0.152、cy=0.502、r=0.786
+    var landscapeArcRadiusRatio: Float = 0.786f,
+    var landscapeArcCenterXRatio: Float = -0.152f,
+    var landscapeArcCenterYRatio: Float = 0.502f,
+    var landscapeArcStartAngle: Float = -30.0f,
+    var landscapeArcEndAngle: Float = 30.0f,
     var arcOffsetDp: Float = 0f,               // 相对标定原生弧的整体径向微调（dp，负=整体向内）
     // 图标直径统一由 ICON_DIAMETER_DP 常量决定（固定 40dp），不再持久化、不暴露设置项
     var iconPaddingDp: Int = 6,               // 参考 ActionConfig.iconPadding

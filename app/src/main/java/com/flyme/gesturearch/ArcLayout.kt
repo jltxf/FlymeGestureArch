@@ -76,13 +76,15 @@ object ArcLayout {
         val span = geo.endAngle - geo.startAngle
         val spanOk = span in 40f..125f
         val centerOk = if (isLandscape(screenW, screenH)) {
-            geo.cx in (-0.70f * base)..(0.40f * base) &&
-                geo.cy in (0.15f * screenH)..(0.85f * screenH)
+            geo.cx in (-0.45f * base)..(0.15f * base) &&
+                geo.cy in (0.35f * screenH)..(0.65f * screenH)
         } else {
             geo.cx in (-0.55f * base)..(0.30f * base) &&
                 geo.cy in (0.60f * screenH)..(1.30f * screenH)
         }
-        val radiusOk = geo.radius in (0.30f * base)..(1.10f * base)
+        val radiusOk = if (isLandscape(screenW, screenH))
+            geo.radius in (0.60f * base)..(0.95f * base)
+        else geo.radius in (0.35f * base)..(1.00f * base)
         return spanOk && centerOk && radiusOk
     }
 
@@ -91,8 +93,8 @@ object ArcLayout {
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
         val base = baseSize(screenW, screenH)
         return if (isLandscape(screenW, screenH)) {
-            ArcGeometry(cx = -0.09f * base, cy = 0.54f * screenH,
-                radius = 0.74f * base, startAngle = -36f, endAngle = 36f)
+            ArcGeometry(cx = -0.152f * base, cy = 0.502f * screenH,
+                radius = 0.786f * base, startAngle = -30f, endAngle = 30f)
         } else {
             ArcGeometry(cx = 0f, cy = screenH.toFloat(),
                 radius = 0.62f * base, startAngle = -81f, endAngle = -9f)
@@ -337,13 +339,13 @@ object ArcLayout {
         val (cx, cy, radius) = fit
         val base = baseSize(screenW, screenH)
         val landscape = isLandscape(screenW, screenH)
-        if (cx !in (if (landscape) -0.70f else -0.55f) * base..(if (landscape) 0.40f else 0.30f) * base) {
+        if (cx !in (if (landscape) -0.45f else -0.55f) * base..(if (landscape) 0.15f else 0.30f) * base) {
             return null to "圆心X越界(${cx.roundToInt()})"
         }
-        if (cy !in (if (landscape) 0.15f else 0.60f) * screenH..(if (landscape) 0.85f else 1.30f) * screenH) {
+        if (cy !in (if (landscape) 0.35f else 0.60f) * screenH..(if (landscape) 0.65f else 1.30f) * screenH) {
             return null to "圆心Y越界(${cy.roundToInt()})"
         }
-        if (radius !in (if (landscape) 0.30f else 0.35f) * base..(if (landscape) 1.10f else 1.00f) * base) {
+        if (radius !in (if (landscape) 0.60f else 0.35f) * base..(if (landscape) 0.95f else 1.00f) * base) {
             return null to "半径越界(${radius.roundToInt()})"
         }
         val residualPx = inliers.maxOf { p ->
@@ -353,13 +355,15 @@ object ArcLayout {
         val angles = inliers.map {
             Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
         }.sorted()
-        if (if (landscape) angles.first() < -85f || angles.last() > 85f
+        if (if (landscape) angles.first() < -55f || angles.last() > 55f
             else angles.first() < -110f || angles.last() > 25f) {
             return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
         }
         val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
         val (a0, step, slotResidual) = slotFit
-        if (step !in 6f..22f) return null to "步长异常(${step}°)"
+        if (step !in (if (landscape) 8f else 6f)..(if (landscape) 14f else 22f)) {
+            return null to "步长异常(${step}°)"
+        }
         val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
         val geo = ArcGeometry(cx, cy, radius, a0, end)
         if (!isReasonableGeometry(geo, screenW, screenH)) return null to "几何超出合理范围"
