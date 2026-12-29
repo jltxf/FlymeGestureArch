@@ -22,19 +22,6 @@ import kotlin.math.sqrt
 object ArcCalibrator {
     data class Result(val ok: Boolean, val message: String, val pointCount: Int = 0)
 
-    /** 原生手势面板探测结果：窗口节点数、图标簇数量、最大簇点数与实测系统弧几何 */
-    data class PanelProbe(
-        val nodes: Int, val clusters: Int, val maxCluster: Int, val arcLike: Boolean = false,
-        val fit: ArcLayout.SystemArcFit? = null
-    ) {
-        /**
-         * 只按簇点数判断不够：面板退出后系统窗口仍会出现其他成组同尺寸节点
-         * （实测 3 簇 / 13 点，以及切换应用瞬间 2 簇 / 5 点），都会被误判为面板仍在。
-         * 必须以「6~7 个同尺寸节点组成符合系统面板几何的弧」作为存在条件。
-         */
-        val present: Boolean get() = arcLike
-    }
-
     private data class NodeSample(
         val center: PointF, val w: Float, val h: Float,
         val cls: String, val text: String, val pkg: String
@@ -55,15 +42,14 @@ object ArcCalibrator {
     @Volatile private var attemptCount = 0
     @Volatile private var samplingRun = 0
     @Volatile private var panelShownAtMs = 0L
-    private var pendingAutoGeo: ArcLayout.ArcGeometry? = null
     @Volatile private var lastStatus = "尚未开启校准"
     private var callback: ((Result) -> Unit)? = null
+    /** 运行态几何就绪回调：新方案 B 在「绘制轮盘组之前」等待此回调 */
+    @Volatile private var autoReadyCallback: ((ArcLayout.ArcGeometry) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
-    /** 最近一次后台采样的窗口节点快照：让每次绘制轮盘时能零阻塞读取实时系统弧 */
     @Volatile private var cachedNodes: List<NodeSample> = emptyList()
     @Volatile private var cachedAtMs = 0L
     @Volatile private var cachedScreen = 0 to 0
-    @Volatile private var lastBgSampleMs = 0L
 
     val isPending: Boolean get() = armed
     val statusText: String get() = lastStatus
@@ -79,16 +65,43 @@ object ArcCalibrator {
     fun hasAccessibilityService(): Boolean = currentService != null
 
     /**
-     * 从候选簇中选出最可信的系统 7 图标弧：逐簇做圆心/半径/角度/7 槽等距校验，
+     * 从候选簇中选出最可信的系统图标弧：逐簇做圆心/半径/角度/槽位等距校验，
      * 横竖屏统一按底角同心圆弧校验（由 ArcLayout.fitSystemArc 统一处理）。
      */
     private fun bestFit(
-        clusters: List<List<PointF>>, sw: Int, sh: Int, minPoints: Int = 7
+        clusters: List<List<PointF>>, sw: Int, sh: Int, minPoints: Int = 4, iconCount: Int = 0
     ): ArcLayout.SystemArcFit? =
-        clusters.mapNotNull { ArcLayout.fitSystemArc(it, sw, sh) }
+        clusters.mapNotNull { ArcLayout.fitSystemArc(it, sw, sh, iconCount) }
             .filter { it.pointCount >= minPoints }
             .sortedWith(compareByDescending<ArcLayout.SystemArcFit> { it.pointCount }
                 .thenBy { it.maxResidualPx }).firstOrNull()
+
+    /**
+     * 选择最可信的拟合结果：
+     * - 已知图标数量时按该槽位数拟合；
+     * - 首次校准（数量为 0）时逐簇以「该簇实际节点数」作为槽位数尝试，返回拟合成功对应的图标数量。
+     */
+    private fun chooseFit(
+        clusters: List<List<PointF>>, sw: Int, sh: Int, knownCount: Int
+    ): Pair<ArcLayout.SystemArcFit?, Int> {
+        if (knownCount in 4..16) {
+            return bestFit(clusters, sw, sh, minPoints = 4, iconCount = knownCount) to knownCount
+        }
+        var best: ArcLayout.SystemArcFit? = null
+        var bestN = 0
+        for (c in clusters) {
+            val n = c.size
+            if (n !in 4..16) continue
+            val (f, _) = ArcLayout.fitSystemArcDetailed(c, sw, sh, n)
+            if (f == null) continue
+            if (best == null || f.pointCount > best.pointCount ||
+                (f.pointCount == best.pointCount && f.maxResidualPx < best.maxResidualPx)) {
+                best = f
+                bestN = n
+            }
+        }
+        return best to bestN
+    }
 
     private fun rememberNodes(nodes: List<NodeSample>, sw: Int, sh: Int) {
         cachedNodes = nodes
@@ -96,61 +109,7 @@ object ArcCalibrator {
         cachedScreen = sw to sh
     }
 
-    /**
-     * 每次绘制轮盘前调用：用最近一次后台采样的窗口节点快照实时计算系统弧，
-     * 与 ArcMemory 记忆的弧度/圆心/半径对比——一致则沿用记忆，有变化才采用新几何并更新记忆。
-     * 纯内存计算、不阻塞主线程，缓存超过 700ms 或屏幕尺寸变化时视为失效。
-     */
-    fun syncFromCache(sw: Int, sh: Int, density: Float) {
-        val nodes = cachedNodes
-        if (nodes.isEmpty() || cachedScreen != sw to sh ||
-            System.currentTimeMillis() - cachedAtMs > 700L) return
-        val clusters = arcPointClusters(nodes, sw, sh, density)
-        val fit = bestFit(clusters, sw, sh) ?: return
-        val changed = ArcMemory.compareAndUpdate(fit.geometry, sw, sh)
-        ArcLayout.liveGeometry = if (changed) fit.geometry
-                                 else ArcMemory.remembered(sw, sh) ?: fit.geometry
-    }
-
-    /**
-     * 探测当前无障碍窗口树中是否仍有 Flyme 原生手势面板，并同步刷新实测系统弧。
-     * 先扫 systemui / systemuitools 窗口；横屏等场景下节点可能挂在其他窗口，
-     * 未命中时再扫描全部窗口。返回 null 表示无障碍无法读取，调用方不应据此判为“已消失”。
-     */
-    fun probeSystemPanel(): PanelProbe? {
-        val service = currentService ?: return null
-        return try {
-            val (sw, sh) = OverlayController.screenSize(App.appContext)
-            if (sw <= 0 || sh <= 0) return null
-            val density = App.appContext.resources.displayMetrics.density
-            val sysNodes = collectAccessibilityNodes(service, onlySystemUi = true)
-            var nodes = sysNodes
-            var clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
-            var fit = bestFit(clusters, sw, sh, minPoints = 6)
-            if (fit == null) {
-                nodes = collectAccessibilityNodes(service, onlySystemUi = false)
-                clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
-                fit = bestFit(clusters, sw, sh, minPoints = 6)
-            }
-            rememberNodes(nodes, sw, sh)
-            if (fit != null && fit.pointCount >= 7) {
-                val changed = ArcMemory.compareAndUpdate(fit.geometry, sw, sh)
-                ArcLayout.liveGeometry = if (changed) fit.geometry
-                                         else ArcMemory.remembered(sw, sh) ?: fit.geometry
-                if (changed) OverlayController.refreshGeometry()
-            }
-            val best = clusters.maxByOrNull { it.size }
-            val arcLike = best != null && best.size in 6..7 && fit != null && fit.pointCount in 6..7
-            PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike, fit)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    /** 兼容旧调用：面板是否存在（无法读取时返回 null） */
-    fun hasSystemPanelNow(): Boolean? = probeSystemPanel()?.present
-
-    /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别 7 个系统图标 */
+    /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别系统图标 */
     fun start(onResult: ((Result) -> Unit)? = null) {
         mainHandler.post {
             armed = true
@@ -178,43 +137,53 @@ object ArcCalibrator {
         }
     }
 
-    /** GestureCoordinator 收到显示广播时调用：无论是否手动校准，都自动采样系统 7 图标节点 */
-    fun onPanelShown() {
+    /**
+     * 新方案 B：收到 SIDE 手势按下时调用。
+     * - 连续同方向且已有运行态几何：直接恢复该几何并回调，无需重新采样；
+     * - 首次或刚发生横竖屏变化：清空运行态几何，立即采样，等实测几何就绪后再回调绘制。
+     */
+    fun onGestureStarted(needResample: Boolean, onReady: (ArcLayout.ArcGeometry) -> Unit) {
         val gen = ++samplingRun
         panelShownAtMs = System.currentTimeMillis()
-        pendingAutoGeo = null
-        if (currentService == null && !armed) return
-        val delays = if (armed) longArrayOf(40L, 160L, 360L, 620L, 950L, 1_400L, 2_000L)
-                     else longArrayOf(30L, 90L, 180L, 320L, 520L, 800L, 1_200L, 1_800L)
+        if (!needResample) {
+            val (sw, sh) = OverlayController.screenSize(App.appContext)
+            val geo = ArcLayout.liveGeometry ?: ArcMemory.remembered(sw, sh)
+            if (geo != null) {
+                ArcLayout.liveGeometry = geo
+                mainHandler.post { onReady(geo) }
+                return
+            }
+        }
+        ArcLayout.liveGeometry = null
+        autoReadyCallback = onReady
+        val service = currentService
+        if (service == null) {
+            EventHub.log("校准", "WARN", "无障碍服务未连接，无法在绘制前采样系统图标几何")
+            return
+        }
+        val delays = if (armed) longArrayOf(0L, 60L, 140L, 260L, 420L, 700L)
+                     else longArrayOf(0L, 50L, 120L, 220L, 340L, 500L)
         for (delay in delays) {
             mainHandler.postDelayed({
-                if (gen != samplingRun) return@postDelayed
-                val manual = armed
-                if (!manual && !OverlayController.isShowing) return@postDelayed
-                if (currentService == null && !manual) return@postDelayed
-                attemptAsync(currentService, manual, scheduled = true)
+                if (gen != samplingRun || autoReadyCallback == null) return@postDelayed
+                attemptAsync(currentService, armed, scheduled = true)
             }, delay)
         }
     }
 
-    /** 无障碍服务收到窗口事件时调用（提供节点来源并维持实时几何缓存，不改变手势判定） */
+    /** 手势结束/收起时取消尚未完成的运行态几何采样回调 */
+    fun cancelGestureSampling() {
+        samplingRun++
+        autoReadyCallback = null
+    }
+
+    /** 无障碍服务收到窗口事件时调用；仅手动校准期间补采，运行态绘制前采样由 onGestureStarted 排程 */
     fun onAccessibilityEvent(service: AccessibilityService, event: AccessibilityEvent?) {
         currentService = service
-        if (event == null) return
+        if (event == null || !armed) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg == App.appContext.packageName) return
-        val now = System.currentTimeMillis()
-        // 非手动校准时也做低频后台采样，让每次绘制轮盘都能从最新窗口节点实时算出系统弧
-        if (!armed) {
-            if (now - lastBgSampleMs >= 220L && isSystemUiPackage(pkg)) {
-                lastBgSampleMs = now
-                attemptAsync(service, manual = false, scheduled = true)
-            }
-            return
-        }
-        // 只在手势面板出现后的短窗口内做事件补充采样：
-        // 校准开关可能长时间开启，若对任意窗口事件都去读节点，既浪费资源，也会和排程采样抢锁导致丢帧。
-        val sincePanel = now - panelShownAtMs
+        val sincePanel = System.currentTimeMillis() - panelShownAtMs
         if (panelShownAtMs <= 0L || sincePanel !in 0..4_000L) return
         attemptAsync(service, true)
     }
@@ -295,14 +264,20 @@ object ArcCalibrator {
         }
         rememberNodes(nodes, screenW, screenH)
         val clusters = arcPointClusters(nodes, screenW, screenH, density)
+        val settings = SettingsStore.get()
+        // 首次校准时读取系统手势实际画出的图标数量；之后沿用记录的数量做等距槽位拟合
+        val (best, detectedCount) = chooseFit(clusters, screenW, screenH, settings.systemIconCount)
+        if (settings.systemIconCount == 0 && detectedCount in 4..16) {
+            settings.systemIconCount = detectedCount
+            SettingsStore.save()
+            EventHub.log("校准", "INFO",
+                "首次校准：读取到系统手势画出的图标数量 = $detectedCount 个，已记录并按此数量推导同心环")
+        }
+        val iconCount = settings.systemIconCount.takeIf { it in 4..16 } ?: 7
         val fitResults = clusters.map { pts ->
-            val (fit, reason) = ArcLayout.fitSystemArcDetailed(pts, screenW, screenH)
+            val (fit, reason) = ArcLayout.fitSystemArcDetailed(pts, screenW, screenH, iconCount)
             FitDiag(pts, fit, reason)
         }
-        val best = fitResults.filter { it.fit != null }
-            .map { it.fit!! to it.points }
-            .sortedWith(compareByDescending<Pair<ArcLayout.SystemArcFit, List<PointF>>> { it.first.pointCount }
-                .thenBy { it.first.maxResidualPx }).firstOrNull()
         val now = System.currentTimeMillis()
         if (manual && now - lastDiagMs > 400L) {
             lastDiagMs = now
@@ -335,43 +310,37 @@ object ArcCalibrator {
             }
             return
         }
-        val fit = best.first
+        val fit = best ?: return
         val geo = fit.geometry
-        val step = (geo.endAngle - geo.startAngle) / 6f
+        val step = (geo.endAngle - geo.startAngle) / (iconCount - 1).coerceAtLeast(1)
         val detail = "$source ${fit.pointCount} 个系统图标节点：圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) " +
             "半径 ${geo.radius.roundToInt()}px，角度 ${geo.startAngle.toString().take(5)}°~${geo.endAngle.toString().take(5)}°" +
             "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
 
         if (!manual) {
-            // 每次唤出系统手势都实时计算圆心/半径/弧度，并与 ArcMemory 记住的几何对比：
-            // 在容差内沿用原几何（不重绘、不闪烁）；确有变化才按新几何更新并原地微调图标位置。
-            // 动画期间可能只剩 6 个节点，短弧拟合圆心易偏，因此自动定位要求完整 7 点。
-            if (fit.pointCount < 7) return
-            val pending = pendingAutoGeo
-            if (pending != null && ArcMemory.closeTo(pending, screenW, screenH)) return
-            val changed = ArcMemory.compareAndUpdate(geo, screenW, screenH)
-            pendingAutoGeo = geo
-            ArcLayout.liveGeometry = if (changed) geo else ArcMemory.remembered(screenW, screenH) ?: geo
-            if (!changed) {
-                EventHub.log("校准", "INFO", "实时弧线定位：$detail；与已记忆几何一致，沿用原来的不重绘")
-                return
-            }
-            EventHub.log("校准", "INFO", "实时弧线定位：$detail；与记忆不一致，已按新几何更新列一/列三/扩张环")
-            OverlayController.refreshGeometry()
+            // 新方案 B：绘制轮盘组之前完成采样并记录运行态几何，绘制后不再重绘
+            ArcMemory.compareAndUpdate(geo, screenW, screenH)
+            ArcLayout.liveGeometry = geo
+            samplingRun++ // 停止本次手势后续排程采样，运行态几何锁定
+            val cb = autoReadyCallback
+            autoReadyCallback = null
+            EventHub.log("校准", "INFO", "绘制前采样完成：$detail；已记录运行态几何")
+            if (cb != null) mainHandler.post { cb(geo) }
             return
         }
 
         // 手动校准流程：写回并结束校准模式、回调与提示
-        val old = ArcLayout.defaultGeometry(SettingsStore.get(), screenW, screenH)
+        val old = ArcLayout.defaultGeometry(settings, screenW, screenH)
         applyGeometry(fit, screenW, screenH)
         if (OverlayController.isShowing) {
             OverlayController.refreshGeometry()
-            EventHub.log("校准", "INFO", "已按新几何重绘，并收起旧几何按钮")
+            EventHub.log("校准", "INFO", "已按新几何更新按钮位置")
         }
         val msg = "$detail（原圆心 ${old.cx.roundToInt()},${old.cy.roundToInt()} 半径 ${old.radius.roundToInt()}px）"
         EventHub.log("校准", "INFO", "校准完成：$msg")
         armed = false
         samplingRun++
+        autoReadyCallback = null
         lastStatus = msg
         CalibrationBanner.show("✓ 实测对齐：${fit.pointCount} 点 · 残差 ${fit.maxResidualPx.roundToInt()}px · 已按新几何重绘",
             success = true, autoHideMs = 4_000L)
@@ -383,10 +352,9 @@ object ArcCalibrator {
         EventHub.emit(calibrationEvent(false, fit.pointCount))
     }
 
-    /** 原生面板收起时清空本次实时几何，避免残留到下一次不同方向/不同机型的绘制 */
+    /** 原生面板收起时清空本次运行态几何，避免残留到下一次不同方向/不同机型的绘制 */
     fun clearLiveGeometry() {
         ArcLayout.liveGeometry = null
-        pendingAutoGeo = null
         cachedNodes = emptyList()
         cachedAtMs = 0L
     }

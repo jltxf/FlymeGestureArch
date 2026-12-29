@@ -6,29 +6,19 @@ import android.os.Looper
 import kotlin.math.roundToInt
 
 /**
- * 纯日志手势状态机（严格对应 Tasker 脚本 Flyme手势增强.prj.xml）：
- * 1) SystemGesture-BottomPressDetect 的 [-1] ACTION_DOWN + x 坐标 -> 判定 Left/Right，并关闭「点击空白」监听
- * 2) com.flyme.ACTION_STOP_ONE_HANDED 广播 -> 若已有左右值则显示对应侧拱形按钮，随后清空左右值，
- *    并延迟 blankTouchDelayMs（Tasker 为 400ms）后启用「点击空白」监听
- * 3) SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing -> 在空白监听启用期间点击空白，
- *    立即关闭「点击空白」监听（单次触发）并收起全部增强按钮
- * 4) SystemGesture-SystemGesture mIsEnteringRecents / WindowModeSlidGesture onRecentVisibilityChanged
- *    -> 原生六键面板被系统手势（上滑进最近任务等）结束，同步收起增强按钮。
- *    这类 ACTION_DOWN 也会命中 SIDE，但不会发 ACTION_STOP_ONE_HANDED，所以不能只靠第 2 条恢复监听。
+ * 新方案 B：纯日志手势状态机 + 绘制前采样门控
+ * 1) SystemGesture-BottomPressDetect / WindowModeGestureListener 的 ACTION_DOWN + x 坐标 -> 判定 Left/Right，
+ *    同时检测屏幕方向是否变化，并在「绘制轮盘组之前」启动/恢复运行态几何；
+ * 2) com.flyme.ACTION_STOP_ONE_HANDED 广播 -> 仅当运行态几何已就绪时一次性绘制轮盘组，
+ *    否则等待采样完成后再画（超时才用记忆/默认几何兜底绘制一次，绘制后本轮锁定，绝不重绘）；
+ * 3) SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing -> 点击空白关闭增强按钮；
+ * 4) PANEL_GONE / onDisplayChanged -> 原生面板结束或屏幕方向变化时同步收起；
+ *    方向变化会清空运行态几何并强制在下次绘制前重新采样。
  *
- * 无障碍服务仅作为补充：既可作为悬浮窗绘制的可选回退通道，也用于轮盘显示期间确认原生手势面板
- * 是否仍然存在；面板退出（点击空白日志之外的情况）时同步收起轮盘。
+ * 无障碍服务只用于「首次/方向变化后采样系统图标几何」，不参与任何显隐判定。
  */
 object GestureCoordinator {
-    private const val PANEL_WATCH_INTERVAL_MS = 220L
-    private const val PANEL_WATCH_MAX_MS = 15_000L
-    private const val PANEL_WATCH_MISS_LIMIT = 2
-    /** 单次无障碍节点探测的最长等待时间，超时即丢弃并重试 */
-    private const val PANEL_PROBE_TIMEOUT_MS = 900L
-    /** 连续探测超时达到该次数后停止监测 */
-    private const val PANEL_PROBE_TIMEOUT_LIMIT = 3
-    private const val PANEL_PROBE_RETRY_DELAY_MS = 150L
-    private const val PANEL_PROBE_LOG_INTERVAL_MS = 1_000L
+    private const val GEOMETRY_WAIT_TIMEOUT_MS = 280L
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var side: GestureSide? = null
@@ -37,31 +27,27 @@ object GestureCoordinator {
     /** 对应 Tasker 的「手势增强_点击空白处理」Profile 是否启用 */
     @Volatile private var blankTouchArmed = false
     @Volatile private var suppressUntilMs = 0L
-    @Volatile private var suppressSetAtMs = 0L
     @Volatile var foregroundPackage: String? = null
         private set
+
+    /** 屏幕方向状态：用于判定「连续同方向」还是「刚发生横↔竖/分辨率变化」 */
+    @Volatile private var lastScreenW = 0
+    @Volatile private var lastScreenH = 0
+    @Volatile private var needResample = true
+    @Volatile private var stopReceived = false
+    @Volatile private var geometryLocked = false
+    @Volatile private var pendingSide: GestureSide? = null
+    private var showTimeoutRunnable: Runnable? = null
 
     private var armRunnable: Runnable? = null
     private var hideRunnable: Runnable? = null
     private var blankCloseRunnable: Runnable? = null
     private var sideRecoveryRunnable: Runnable? = null
-    // 轮盘显示期间监测原生手势面板是否仍在（面板退出时同步收起轮盘）
-    private var panelWatchGen = 0
-    private var panelProbeToken = 0
-    private var panelSeen = false
-    private var panelMissCount = 0
-    private var panelTimeoutCount = 0
-    private var panelChecking = false
-    private var panelWatchStartMs = 0L
-    private var panelLastProbeLogMs = 0L
-    private var panelLastPresent: Boolean? = null
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
 
     private fun suppressFor(ms: Long) {
-        val now = System.currentTimeMillis()
-        suppressSetAtMs = now
-        suppressUntilMs = now + ms
+        suppressUntilMs = System.currentTimeMillis() + ms
     }
 
     private fun cancelArm() {
@@ -79,121 +65,52 @@ object GestureCoordinator {
         sideRecoveryRunnable = null
     }
 
-    /** 停止原生面板存在性监测（轮盘收起、切换或停止监听时调用） */
-    private fun stopPanelWatch() {
-        panelWatchGen++
-        panelProbeToken++
-        panelChecking = false
-        panelSeen = false
-        panelMissCount = 0
-        panelTimeoutCount = 0
+    private fun cancelHide() {
+        hideRunnable?.let { handler.removeCallbacks(it) }
+        hideRunnable = null
+    }
+
+    private fun cancelShowTimeout() {
+        showTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        showTimeoutRunnable = null
     }
 
     /**
-     * 轮盘显示后开始监测原生手势面板节点：面板被点击/取消/超时收起时，
-     * 无障碍窗口树里的系统图标节点会消失，此时同步收起轮盘。
-     * 依赖无障碍服务作为补充信号；无法读取节点时仍由「点击空白」日志兜底。
+     * 纯日志 + 系统屏幕宽高判断方向是否变化（含旋转/分辨率变化）。
+     * 变化时清空运行态几何并标记需重新采样，确保新方向不会沿用旧方向几何直接绘制。
      */
-    private fun startPanelWatch() {
-        stopPanelWatch()
-        if (!ArcCalibrator.hasAccessibilityService()) {
-            EventHub.log("手势", "DEBUG", "无障碍未连接，不监测原生面板退出（仍可用点击空白关闭）")
-            return
+    private fun checkOrientationChange(sw: Int, sh: Int, reason: String): Boolean {
+        if (sw <= 0 || sh <= 0) return false
+        if (lastScreenW == sw && lastScreenH == sh) return false
+        val first = lastScreenW == 0
+        val before = when {
+            first -> "未知"
+            lastScreenW > lastScreenH -> "横屏"
+            else -> "竖屏"
         }
-        panelLastProbeLogMs = 0L
-        panelLastPresent = null
-        val gen = ++panelWatchGen
-        panelWatchStartMs = System.currentTimeMillis()
-        handler.postDelayed({ pollPanelWatch(gen) }, PANEL_WATCH_INTERVAL_MS)
+        val after = if (sw > sh) "横屏" else "竖屏"
+        lastScreenW = sw
+        lastScreenH = sh
+        needResample = true
+        ArcCalibrator.clearLiveGeometry()
+        ArcCalibrator.cancelGestureSampling()
+        EventHub.log("手势", "INFO",
+            if (first) "首次记录屏幕方向：$after（${sw}x${sh}，来源=$reason），下次绘制前将采样系统图标几何"
+            else "方向变化（$reason）：$before → $after（${sw}x${sh}），运行态几何已清空，下次绘制前重新采样")
+        return !first
     }
 
-    private fun pollPanelWatch(gen: Int) {
-        if (gen != panelWatchGen) return
-        if (System.currentTimeMillis() - panelWatchStartMs > PANEL_WATCH_MAX_MS) {
-            EventHub.log("手势", "DEBUG", "原生面板监测结束（超过 ${PANEL_WATCH_MAX_MS}ms）")
-            stopPanelWatch()
-            return
-        }
-        if (panelChecking) {
-            handler.postDelayed({ pollPanelWatch(gen) }, 80L)
-            return
-        }
-        panelChecking = true
-        val token = ++panelProbeToken
-        // 读取无障碍节点可能被系统 binder 阻塞：超时未返回则丢弃本次，否则 panelChecking 会永久卡在 true
-        handler.postDelayed({
-            if (gen != panelWatchGen || token != panelProbeToken || !panelChecking) return@postDelayed
-            panelChecking = false
-            panelProbeToken++ // 让迟到的旧探测结果失效
-            panelTimeoutCount++
-            EventHub.log("手势", "DEBUG",
-                "原生面板探测超时（${PANEL_PROBE_TIMEOUT_MS}ms 未返回，第 ${panelTimeoutCount} 次）")
-            if (panelTimeoutCount >= PANEL_PROBE_TIMEOUT_LIMIT) {
-                EventHub.log("手势", "DEBUG", "原生面板探测连续超时，停止退出监测（仍可用点击空白关闭）")
-                stopPanelWatch()
-                return@postDelayed
-            }
-            handler.postDelayed({ pollPanelWatch(gen) }, PANEL_PROBE_RETRY_DELAY_MS)
-        }, PANEL_PROBE_TIMEOUT_MS)
-        Thread {
-            val probe = ArcCalibrator.probeSystemPanel()
-            handler.post {
-                // 已被停止或已被超时丢弃的探测结果直接忽略，不触碰新一轮探测的 panelChecking
-                if (gen != panelWatchGen || token != panelProbeToken) return@post
-                panelChecking = false
-                if (probe == null) {
-                    EventHub.log("手势", "DEBUG", "读取原生面板节点失败，停止面板退出监测（仍可用点击空白关闭）")
-                    stopPanelWatch()
-                    return@post
-                }
-                panelTimeoutCount = 0
-                val present = probe.present
-                val nowMs = System.currentTimeMillis()
-                if (panelLastPresent != present || nowMs - panelLastProbeLogMs >= PANEL_PROBE_LOG_INTERVAL_MS) {
-                    panelLastPresent = present
-                    panelLastProbeLogMs = nowMs
-                    EventHub.log("手势", "DEBUG",
-                        (if (present) "原生面板探测：存在" else "原生面板探测：已消失") +
-                            "（系统节点 ${probe.nodes} 个，图标簇 ${probe.clusters} 个，最大簇 ${probe.maxCluster} 点）")
-                }
-                if (present) {
-                    if (!panelSeen) EventHub.log("手势", "DEBUG", "原生手势面板节点存在，开始跟随其退出")
-                    panelSeen = true
-                    panelMissCount = 0
-                } else if (panelSeen) {
-                    panelMissCount++
-                    if (panelMissCount >= PANEL_WATCH_MISS_LIMIT) {
-                        onPanelGone("无障碍检测到原生手势面板消失")
-                        return@post
-                    }
-                }
-                // 不因 isShowing 瞬时为 false 终止轮询：几何更新会原地移动或重建窗口，
-                // 轮询链一旦在此 return，面板真正退出时就再也检测不到。轮盘真正收起时由 stopPanelWatch 停止
-                val nextDelay = if (panelSeen && !present) 90L else PANEL_WATCH_INTERVAL_MS
-                handler.postDelayed({ pollPanelWatch(gen) }, nextDelay)
-            }
-        }.apply { isDaemon = true; start() }
-    }
-
-
-    /** 无障碍服务连接/断开：仅用于登记悬浮窗绘制的回退通道 */
+    /** 无障碍服务连接/断开：登记悬浮窗绘制通道并同步几何采样实例 */
     fun registerService(service: AccessibilityService?) {
         OverlayController.registerFallbackService(service)
-        if (service == null) EventHub.log("无障碍", "INFO", "无障碍回退通道已断开")
+        ArcCalibrator.registerService(service)
+        if (service == null) EventHub.log("无障碍", "INFO", "无障碍服务已断开")
     }
 
-    /** 日志监听停止：清空左右值与待启用的空白监听，收起增强按钮 */
+    /** 日志监听停止：清空状态并收起增强按钮 */
     fun onMonitorStopped() {
-        blankTouchArmed = false
-        cancelArm()
-        cancelBlankClose()
-        cancelSideRecovery()
-        cancelHide()
-        stopPanelWatch()
-        ArcCalibrator.clearLiveGeometry()
+        finishGesture("日志监听已停止")
         suppressFor(600L)
-        clearSide()
-        OverlayController.dismiss(immediate = true)
         EventHub.log("手势", "INFO", "日志监听已停止 -> 清除状态并收起增强按钮")
     }
 
@@ -208,31 +125,39 @@ object GestureCoordinator {
     }
 
     private fun forceDismissAll(reason: String) {
-        blankTouchArmed = false
-        cancelArm()
-        cancelBlankClose()
-        cancelSideRecovery()
-        cancelHide()
-        stopPanelWatch()
-        ArcCalibrator.clearLiveGeometry()
+        finishGesture(reason)
         suppressFor(1_500L)
-        clearSide()
-        OverlayController.dismiss(immediate = true)
         EventHub.log("手势", "INFO", "$reason -> 强制收起增强按钮")
     }
 
-    /** ① 左右判定（Tasker Profile 56）：同时禁用点击空白监听，等待显示广播 */
-    fun onSideDetected(detected: GestureSide, x: Int) {
+    /** ① 左右判定（Tasker Profile 56）：判左右 + 方向变化检测 + 绘制前采样/恢复运行态几何 */
+    fun onSideDetected(detected: GestureSide, x: Int, screenW: Int) {
         blankTouchArmed = false
         cancelArm()
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
         suppressUntilMs = 0L
+        val (sw, sh) = OverlayController.screenSize(App.appContext)
+        checkOrientationChange(if (sw > 0) sw else screenW, sh, "SIDE 日志")
+        pendingSide = detected
+        stopReceived = false
+        geometryLocked = false
         recordSide(detected, "logcat x=$x")
-        EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> 关闭「点击空白」监听，等待显示广播")
+        val sample = needResample || ArcLayout.liveGeometry == null
+        val planText = if (sample) "绘制前启动系统图标采样" else "沿用已记录的运行态几何"
+        EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> $planText，等待显示广播")
+        ArcCalibrator.onGestureStarted(sample) { geo ->
+            // 回调在主线程：先记录运行态几何；若 STOP 广播已到达则立即绘制
+            if (pendingSide == null || geometryLocked) return@onGestureStarted
+            ArcLayout.liveGeometry = geo
+            needResample = false
+            EventHub.log("手势", "DEBUG",
+                "运行态几何已就绪：圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) " +
+                    "半径${geo.radius.roundToInt()} 角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}°")
+            if (stopReceived) showWithGeometry(geo, "绘制前采样实测")
+        }
         // 不是每个 ACTION_DOWN 都会呼出六键：上滑进最近任务等手势不发 STOP 广播。
-        // 原实现只在 STOP 里恢复监听，导致这种情况监听永久关闭、增强按钮残留。
         if (OverlayController.isShowing && SettingsStore.get().closeOnBlankTouch) {
             sideRecoveryRunnable = Runnable {
                 sideRecoveryRunnable = null
@@ -243,11 +168,12 @@ object GestureCoordinator {
         }
     }
 
-    /** ② 显示触发（Tasker Profile 82 / Task 83）：有左右值才显示，显示后清空左右值并延迟启用空白监听 */
+    /** ② 显示触发（Tasker Profile 82 / Task 83）：几何就绪后一次性绘制，绘制后锁定不再重绘 */
     fun onStopBroadcast() {
         cancelSideRecovery()
         val settings = SettingsStore.get()
-        val s = side
+        val s = side ?: pendingSide
+        stopReceived = true
         if (s == null) {
             val sinceShown = System.currentTimeMillis() - shownAtMs
             val msg = if (shownAtMs > 0L && sinceShown in 0..500L) {
@@ -264,7 +190,6 @@ object GestureCoordinator {
             return
         }
         val actions = settings.buttonsFor(s, foregroundPackage)
-        // 没有已配置的图标就不绘制任何悬浮窗；＋号入口只存在于轮盘组管理页
         if (actions.none { it.enabled }) {
             EventHub.log("手势", "DEBUG", "收到显示广播，但统一按钮组没有启用的按钮")
             clearSide()
@@ -275,11 +200,38 @@ object GestureCoordinator {
             clearSide()
             return
         }
-        cancelBlankClose()
-        OverlayController.show(App.appContext, s, actions, null)
-        startPanelWatch()
-        // 仅首次引导/手动校准待命中时读取原生按钮几何，不参与任何显隐判定
-        ArcCalibrator.onPanelShown()
+        pendingSide = s
+        val ready = ArcLayout.liveGeometry
+        if (ready != null && ArcLayout.isReasonableGeometry(ready,
+                OverlayController.screenSize(App.appContext).first,
+                OverlayController.screenSize(App.appContext).second)) {
+            showWithGeometry(ready, "运行态几何")
+            return
+        }
+        // 几何未就绪：先不画轮盘，等待 SIDE 阶段启动的采样完成；超时才用记忆/默认兜底画一次
+        EventHub.log("手势", "DEBUG", "运行态几何尚未就绪，等待绘制前采样（最多 ${GEOMETRY_WAIT_TIMEOUT_MS}ms）")
+        cancelShowTimeout()
+        showTimeoutRunnable = Runnable {
+            showTimeoutRunnable = null
+            if (!stopReceived || geometryLocked || pendingSide == null) return@Runnable
+            val (sw, sh) = OverlayController.screenSize(App.appContext)
+            val fallback = ArcMemory.remembered(sw, sh) ?: ArcLayout.defaultGeometry(settings, sw, sh)
+            EventHub.log("手势", "WARN", "绘制前采样超时，使用已记忆/默认几何一次性绘制，本轮不再重绘")
+            showWithGeometry(fallback, "记忆/默认兜底")
+        }.also { handler.postDelayed(it, GEOMETRY_WAIT_TIMEOUT_MS) }
+    }
+
+    /** 一次性绘制轮盘组并锁定运行态几何；同一轮手势不再采样对比或重绘 */
+    private fun showWithGeometry(geo: ArcLayout.ArcGeometry, reason: String) {
+        val s = pendingSide ?: return
+        val settings = SettingsStore.get()
+        cancelShowTimeout()
+        ArcCalibrator.cancelGestureSampling()
+        ArcLayout.liveGeometry = geo
+        pendingSide = null
+        stopReceived = false
+        geometryLocked = true
+        OverlayController.show(App.appContext, s, settings.buttonsFor(s, foregroundPackage), null)
         shownAtMs = System.currentTimeMillis()
         val (sw, sh) = OverlayController.screenSize(App.appContext)
         val caps = ArcLayout.ringCapacities(settings, sw, sh, App.appContext.resources.displayMetrics.density)
@@ -287,13 +239,11 @@ object GestureCoordinator {
             settings.buttonsFor(s, ArcZone.INNER).count { it.enabled }, caps.firstOrNull() ?: 3)
         val outerDrawn = minOf(
             settings.buttonsFor(s, ArcZone.OUTER).count { it.enabled }, caps.drop(1).sum())
-        val visibleCount = innerDrawn + outerDrawn
         EventHub.log("手势", "INFO",
-            "ACTION_STOP_ONE_HANDED -> 显示${s.display} 统一按钮组 ×$visibleCount（三列同心圆，以系统第 4 个图标为基点，无＋号）" +
+            "ACTION_STOP_ONE_HANDED -> 显示${s.display} 统一按钮组 ×${innerDrawn + outerDrawn}" +
+                "（三列同心圆，以系统第 4 个图标为基点，无＋号；几何=$reason）" +
                 " · 屏幕 ${sw}x${sh}（${if (sw > sh) "横屏" else "竖屏"}）")
-        // Tasker Task 83 末尾清除 %S_手势增强_左右值
         clearSide()
-        // Tasker Task 18：等待 400ms 再启用「手势增强_点击空白处理」Profile
         blankTouchArmed = false
         cancelArm()
         if (settings.closeOnBlankTouch) {
@@ -310,10 +260,6 @@ object GestureCoordinator {
 
     /**
      * ③ 点击空白关闭（Tasker Profile 84 / Task 64）：仅监听启用期间响应一次。
-     *
-     * 同一次 ACTION_DOWN 的 BLANK 日志通常比 SIDE 日志早 5~20ms 到达：
-     * 新手势起点不能按屏幕边缘坐标猜测（会误伤拱形按钮区域内的取消点击），
-     * 而是短暂等待 SIDE 日志；若收到 SIDE，onSideDetected 会取消本关闭任务。
      */
     fun onBlankTouch(raw: String = "") {
         val settings = SettingsStore.get()
@@ -321,7 +267,6 @@ object GestureCoordinator {
             EventHub.log("手势", "DEBUG", "忽略空白触摸（未显示或空白监听未启用）")
             return
         }
-        // 只把带 ACTION_DOWN 的 MotionEvent 当作点击，结果行/抬起事件不参与处理
         if (raw.isNotBlank() && !raw.contains("ACTION_DOWN", ignoreCase = true)) return
         if (OverlayController.buttonPressed ||
             System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
@@ -329,8 +274,6 @@ object GestureCoordinator {
             EventHub.log("手势", "DEBUG", "正在点击增强按钮，忽略空白触摸关闭")
             return
         }
-        // Flyme 原生手势面板会拦截部分落在轮盘内环的触摸（result=[1]、mActionNotpassToUser），
-        // 此时悬浮窗 View 收不到事件，但系统日志仍带完整坐标；命中已绘制按钮则直接执行该动作。
         if (raw.isNotBlank()) {
             val x = Regex("x=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
             val y = Regex("y=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
@@ -358,17 +301,12 @@ object GestureCoordinator {
         blankCloseRunnable = Runnable {
             blankCloseRunnable = null
             if (!blankTouchArmed || !OverlayController.isShowing) return@Runnable
-            // Tasker Profile 84 触发后立即禁用自身：只响应一次
             blankTouchArmed = false
             cancelArm()
             cancelSideRecovery()
             cancelHide()
-            stopPanelWatch()
-            ArcCalibrator.clearLiveGeometry()
+            finishGesture("点击空白 -> 同步关闭增强按钮并关闭空白监听")
             suppressFor(800L)
-            clearSide()
-            EventHub.log("手势", "INFO", "点击空白 -> 同步关闭增强按钮并关闭空白监听")
-            OverlayController.dismiss(immediate = true)
         }.also { handler.postDelayed(it, 60L) }
     }
 
@@ -386,12 +324,8 @@ object GestureCoordinator {
         cancelBlankClose()
         cancelSideRecovery()
         cancelHide()
-        stopPanelWatch()
-        ArcCalibrator.clearLiveGeometry()
+        finishGesture("点击「$label」-> 立即收起整个增强手势栏并关闭空白监听")
         suppressFor(1_500L)
-        clearSide()
-        OverlayController.dismiss(immediate = true)
-        EventHub.log("手势", "INFO", "点击「$label」-> 立即收起整个增强手势栏并关闭空白监听")
     }
 
     /** 前台包名只作诊断记录，不参与轮盘组选择与手势结束判定 */
@@ -405,10 +339,32 @@ object GestureCoordinator {
     /** 预览 / 调试：手动显示指定侧按钮 */
     fun previewSide(target: GestureSide) {
         val settings = SettingsStore.get()
+        val (sw, sh) = OverlayController.screenSize(App.appContext)
+        if (ArcLayout.liveGeometry == null) {
+            ArcLayout.liveGeometry = ArcMemory.remembered(sw, sh) ?: ArcLayout.defaultGeometry(settings, sw, sh)
+        }
         val actions = settings.buttonsFor(target, foregroundPackage)
         OverlayController.show(App.appContext, target, actions, null, preview = true)
         EventHub.log("手势", "INFO", "预览${target.display}轮盘：只显示已添加图标，不绘制＋号")
         shownAtMs = System.currentTimeMillis()
+    }
+
+    /** 统一收起：清运行态几何与待绘制任务，但保留 ArcMemory 持久化几何供连续同方向快速恢复 */
+    private fun finishGesture(reason: String) {
+        blankTouchArmed = false
+        cancelArm()
+        cancelBlankClose()
+        cancelSideRecovery()
+        cancelHide()
+        cancelShowTimeout()
+        ArcCalibrator.cancelGestureSampling()
+        ArcCalibrator.clearLiveGeometry()
+        stopReceived = false
+        geometryLocked = false
+        pendingSide = null
+        clearSide()
+        OverlayController.dismiss(immediate = true)
+        EventHub.log("手势", "INFO", reason)
     }
 
     private fun recordSide(newSide: GestureSide, reason: String) {
@@ -427,37 +383,11 @@ object GestureCoordinator {
         return if (s != null && System.currentTimeMillis() - sideTimeMs <= SettingsStore.get().sideTtlMs) s else null
     }
 
-    private fun scheduleHide(delayMs: Long, reason: String) {
-        cancelHide()
-        hideRunnable = Runnable {
-            hideRunnable = null
-            blankTouchArmed = false
-            cancelArm()
-            stopPanelWatch()
-            OverlayController.dismiss(immediate = true)
-            EventHub.log("手势", "INFO", "$reason -> 关闭增强按钮")
-        }.also { handler.postDelayed(it, delayMs) }
-    }
-
-    private fun cancelHide() {
-        hideRunnable?.let { handler.removeCallbacks(it) }
-        hideRunnable = null
-    }
-
     /** ④ 原生六键面板被系统手势结束（上滑进最近任务等），与空白点击监听状态无关 */
     private fun onPanelGone(reason: String) {
         if (!OverlayController.isShowing) return
-        blankTouchArmed = false
-        cancelArm()
-        cancelBlankClose()
-        cancelSideRecovery()
-        cancelHide()
-        stopPanelWatch()
-        ArcCalibrator.clearLiveGeometry()
+        finishGesture("[$reason] -> 原生手势面板结束，同步收起增强按钮")
         suppressFor(400L)
-        clearSide()
-        OverlayController.dismiss(immediate = true)
-        EventHub.log("手势", "INFO", "[$reason] -> 原生手势面板结束，同步收起增强按钮")
     }
 
     enum class MatchKind { SIDE, STOP, BLANK, PANEL_GONE }
@@ -486,8 +416,6 @@ object GestureCoordinator {
             return MatchKind.SIDE
         }
         // 排除本应用通过 am broadcast 自行发出的广播（from shell），避免自触发显示；
-        // 只接受系统广播相关 Tag，避免 FlymeSceneRecognitionService / ContentCapture / OkHttp
-        // 等转述旧日志文本被误判成真实广播
         if ((t.contains("activitymanager") || t.contains("am_wtf") || t.contains("intentfirewall")) &&
             m.contains("com.flyme.action_stop_one_handed") && !m.contains("from shell")) return MatchKind.STOP
         if (t.contains("mzphonewindowmanager") && m.contains("interceptmotionbeforequeueing")) {
@@ -507,6 +435,13 @@ object GestureCoordinator {
             handler.post { onLogEntry(tag, message, settings, width) }
             return
         }
+        // 方向变化即时信号：纯日志识别，不依赖无障碍节点
+        if (tag.contains("GestureManager") && message.contains("onDisplayChanged")) {
+            val (sw, sh) = OverlayController.screenSize(App.appContext)
+            val changed = checkOrientationChange(sw, sh, "onDisplayChanged")
+            if (changed && OverlayController.isShowing) finishGesture("屏幕方向变化 -> 收起旧方向轮盘，等待重新采样")
+            return
+        }
         when (matchLogKind(tag, message, settings)) {
             MatchKind.SIDE -> {
                 val patterns = listOfNotNull(
@@ -521,7 +456,7 @@ object GestureCoordinator {
                     val threshold = (width * settings.sideThresholdRatio).roundToInt()
                     val detected = if (x < threshold) GestureSide.LEFT else GestureSide.RIGHT
                     EventHub.emit(GestureEvent.SideDetected(detected, x, message))
-                    onSideDetected(detected, x)
+                    onSideDetected(detected, x, width)
                 } else {
                     EventHub.log("手势", "WARN", "命中手势日志但未提取到 x 坐标：[$tag] ${message.take(180)}")
                 }

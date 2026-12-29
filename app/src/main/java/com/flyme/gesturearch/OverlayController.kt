@@ -133,10 +133,7 @@ object OverlayController {
         val (hostContext, wm, windowType) = host
         val (screenW, screenH) = screenSize(hostContext)
         val density = hostContext.resources.displayMetrics.density
-        // 首次绘制优先直接采用已记忆的弧度/圆心/半径，不再用错位兜底先画一次
-        if (ArcLayout.liveGeometry == null) {
-            ArcLayout.liveGeometry = ArcMemory.remembered(screenW, screenH)
-        }
+        // 新方案 B：绘制前运行态几何必须由 GestureCoordinator 就绪（采样/记忆恢复/兜底），此处不再采样或重绘
         val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
         if (items.isEmpty()) return
         dismissInternal()
@@ -203,9 +200,7 @@ object OverlayController {
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float,
         fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?
     ): List<RenderItem> {
-        // 每次绘制轮盘时先按最近采样的系统手势图标节点实时计算圆心/半径/弧度，
-        // 再由 ArcLayout 按既定间隔推导列一/列三/扩张环，横竖屏与不同屏幕比例共用同一套算法
-        ArcCalibrator.syncFromCache(screenW, screenH, density)
+        // 直接使用运行态几何（绘制前已采样/恢复），由 ArcLayout 按既定间隔推导列一/列三/扩张环
         if (!settings.plusMode) {
             val enabled = fallbackActions.filter { it.enabled }.take(settings.buttonCount)
             val positions = ArcLayout.computePositions(

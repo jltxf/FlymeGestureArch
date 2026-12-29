@@ -121,6 +121,7 @@ data class AppSettings(
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
     var calibratedAtMs: Long = 0L,                 // 最近一次校准时间
     var calibratedNodeCount: Int = 0,              // 最近一次校准使用的原生按钮节点数
+    var systemIconCount: Int = 0,                  // 首次校准时实测的系统手势图标数量，0=尚未校准（默认 7）
     var logTagSide: String = "SystemGesture-BottomPressDetect",
     var logMsgSide: String = "notifyGesturePreTriggerBefore, client = [com.android.systemui], pre trigger behavior = [-1], MotionEvent { action=ACTION_DOWN, x=",
     var logXRegex: String = "x=(\\d+)\\.",

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Shizuku 以 shell 权限读取系统日志、执行 shell 动作 -->
     <uses-permission android:name="android.permission.READ_LOGS" />
@@ -8,6 +9,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 应用列表权限（获取应用使用情况），由引导页跳转到系统设置授权 -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <application
         android:name=".App"
@@ -35,7 +40,7 @@
             android:enabled="true"
             android:exported="false" />
 
-        <!-- 可选无障碍回退服务：仅作悬浮窗绘制载体与前台包名读取，手势判定完全由 Logcat 负责 -->
+        <!-- 必需无障碍服务：绘制前采样系统图标几何（首次/横竖屏变化）并作为悬浮窗绘制回退；手势显隐完全由 Logcat 负责 -->
         <service
             android:name=".FlymeGestureAccessibilityService"
             android:enabled="true"

@@ -48,8 +48,12 @@ object ArcLayout {
      */
     @Volatile var liveGeometry: ArcGeometry? = null
 
-    /** 系统手势绘制的图标是 7 个，其中第 4 个正好在弧的中点，是所有同心环的对齐基点 */
-    private const val SYSTEM_ICON_COUNT = 7
+    /** 首次校准前的默认系统图标数；首次唤起系统手势校准时按实际读到的图标数量更新 */
+    private const val DEFAULT_SYSTEM_ICON_COUNT = 7
+
+    /** 当前系统手势绘制的图标数量：首次校准时读取真实节点数并持久化，未校准时沿用默认 7 */
+    fun systemIconCount(settings: AppSettings): Int =
+        settings.systemIconCount.takeIf { it in 4..16 } ?: DEFAULT_SYSTEM_ICON_COUNT
 
     /**
      * 几何基准边长：所有圆心 X、半径比例都以屏幕短边为基准。
@@ -136,8 +140,9 @@ object ArcLayout {
     ): RingPlan {
         val geo = resolvedGeometry(settings, screenW, screenH)
         val native = nativeRadius(settings, geo.radius, density)
+        val sysIcons = systemIconCount(settings)
         val span = (geo.endAngle - geo.startAngle).coerceAtLeast(1f)
-        val sysStep = span / (SYSTEM_ICON_COUNT - 1)
+        val sysStep = span / (sysIcons - 1)
         val mid = (geo.startAngle + geo.endAngle) / 2f
         val iconPx = ICON_DIAMETER_DP * density
         // 系统 7 图标实际弦长，作为相邻列（环间距）与同环最小弦长的基准；
@@ -168,7 +173,7 @@ object ArcLayout {
             mid + (k - (INNER_COLUMN_SLOTS - 1) / 2f) * (2f * sysStep)
         }
 
-        // 第 1 列：首环固定 7 个、与系统 7 条射线一致；外扩环容量必须严格递增（9、11…），
+        // 第 1 列：首环与系统图标数一一对应；外扩环容量每次 +2 严格递增，
         // 若整环放不进屏幕则以 -2 递减容量重试；某环放不下比上一环更多的图标时停止外扩。
         val rings = ArrayList<Pair<Float, List<Float>>>()
         val maxRings = settings.outerMaxRings.coerceIn(1, 6)
@@ -176,12 +181,12 @@ object ArcLayout {
         for (idx in 0 until maxRings) {
             val radius = native + (idx + 1) * ringGap
             if (idx == 0) {
-                val angles = (0 until SYSTEM_ICON_COUNT).map { k -> geo.startAngle + k * sysStep }
+                val angles = (0 until sysIcons).map { k -> geo.startAngle + k * sysStep }
                 rings.add(radius to angles)
-                prevCap = SYSTEM_ICON_COUNT
+                prevCap = sysIcons
                 continue
             }
-            var cap = SYSTEM_ICON_COUNT + 2 * idx
+            var cap = sysIcons + 2 * idx
             var chosen: List<Float>? = null
             while (cap > prevCap) {
                 val ratio = (ringGap / (2f * radius)).coerceIn(0f, 0.98f)
@@ -311,14 +316,18 @@ object ArcLayout {
      * 3) 把观测角度映射到系统 7 个等距槽位（允许缺失 1~3 个节点），线性回归求起点角与步长。
      * 仅当圆残差、角度槽位残差、圆心/半径/角度都在合理范围内才返回结果。
      */
-    fun fitSystemArc(points: List<PointF>, screenW: Int, screenH: Int): SystemArcFit? =
-        fitSystemArcDetailed(points, screenW, screenH).first
+    fun fitSystemArc(points: List<PointF>, screenW: Int, screenH: Int, iconCount: Int = 0): SystemArcFit? =
+        fitSystemArcDetailed(points, screenW, screenH, iconCount).first
 
     /**
      * 与 fitSystemArc 相同，但同时返回失败原因（第二项只在失败时有值），
      * 便于校准日志直接定位是节点时机不对还是几何约束不满足。
+     * @param iconCount 系统手势图标数量；0 表示取 SettingsStore 中首次校准记录的数量（未校准则默认 7）。
      */
-    fun fitSystemArcDetailed(points: List<PointF>, screenW: Int, screenH: Int): Pair<SystemArcFit?, String> {
+    fun fitSystemArcDetailed(
+        points: List<PointF>, screenW: Int, screenH: Int, iconCount: Int = 0
+    ): Pair<SystemArcFit?, String> {
+        val sysIcons = iconCount.takeIf { it in 4..16 } ?: systemIconCount(SettingsStore.get())
         if (points.size < 4) return null to "点数不足(${points.size})"
         val meanX = points.map { it.x }.average().toFloat()
         val mirrored = if (meanX > screenW * 0.5f) points.map { PointF(screenW - it.x, it.y) }
@@ -332,7 +341,7 @@ object ArcLayout {
         }
         if (unique.size < 4) return null to "去重后点数不足(${unique.size})"
         var pts = unique.sortedBy { it.y }
-        if (pts.size > SYSTEM_ICON_COUNT) pts = pts.take(SYSTEM_ICON_COUNT)
+        if (pts.size > sysIcons) pts = pts.take(sysIcons)
         var fit = fitCircle(pts) ?: return null to "圆拟合失败"
         var inliers = pts
         repeat(2) {
@@ -368,19 +377,19 @@ object ArcLayout {
         if (angles.first() < -110f || angles.last() > 25f) {
             return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
         }
-        val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
+        val slotFit = fitNSlots(angles, sysIcons) ?: return null to "${sysIcons}槽等距拟合不通过"
         val (a0, step, slotResidual) = slotFit
         if (step !in 6f..22f) return null to "步长异常(${step}°)"
-        val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
+        val end = a0 + (sysIcons - 1) * step
         val geo = ArcGeometry(cx, cy, radius, a0, end)
         if (!isReasonableGeometry(geo, screenW, screenH)) return null to "几何超出合理范围"
         return SystemArcFit(geo, inliers.size, residualPx, slotResidual) to ""
     }
 
-    /** 把升序观测角度对齐到 7 个等距槽位：枚举缺失槽位组合，线性回归取残差最小者 */
-    private fun fitSevenSlots(angles: List<Float>): Triple<Float, Float, Float>? {
+    /** 把升序观测角度对齐到 slotCount 个等距槽位：枚举缺失槽位组合，线性回归取残差最小者 */
+    private fun fitNSlots(angles: List<Float>, slotCount: Int): Triple<Float, Float, Float>? {
         val n = angles.size
-        if (n < 4 || n > SYSTEM_ICON_COUNT) return null
+        if (n < 4 || n > slotCount) return null
         var bestErr = Float.MAX_VALUE
         var best: Triple<Float, Float, Float>? = null
         val chosen = IntArray(n)
@@ -416,7 +425,7 @@ object ArcLayout {
                 }
                 return
             }
-            val maxSlot = SYSTEM_ICON_COUNT - (n - depth)
+            val maxSlot = slotCount - (n - depth)
             for (slot in startSlot..maxSlot) {
                 chosen[depth] = slot
                 rec(slot + 1, depth + 1)

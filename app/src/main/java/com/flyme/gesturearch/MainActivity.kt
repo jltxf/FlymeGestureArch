@@ -326,10 +326,10 @@ class MainActivity : Activity() {
 
         val card = card(this, "权限与服务状态")
         card.addView(label(this,
-            "① 启动 Shizuku（root 或无线调试）→ ② 授权并启动日志监听 → ③ 开启「显示在其他应用上层」权限 → ④ 从屏幕左下/右下角唤出魅族快捷手势。",
+            "① 启动 Shizuku → ② 悬浮窗权限 → ③ 应用列表权限（必需）→ ④ 无障碍服务（必需）→ ⑤ 启动日志监听 → ⑥ 首次唤出系统手势校准。",
             12f))
         card.addView(label(this,
-            "手势是否出现由系统日志判定（同 Tasker 脚本）；无障碍服务用于补充面板退出检测、几何校准与绘制回退，可按需开启。",
+            "手势是否出现由系统日志判定；无障碍为必需权限，只在首次/横竖屏变化时绘制前采样系统图标几何，不参与显隐判定。",
             12f))
         val row1 = row(this,
             primaryButton(this, "授权 Shizuku / 获取日志权限") {
@@ -367,10 +367,17 @@ class MainActivity : Activity() {
                 handler.postDelayed({ refreshStatus() }, 400L)
             }
         )
-        val row4 = row(this,
-            primaryButton(this, "开启无障碍（可选回退）") {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        val row3 = row(this,
+            primaryButton(this, "开启应用列表权限（必需）") {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                handler.postDelayed({ refreshStatus() }, 800L)
             },
+            primaryButton(this, "开启无障碍（必需）") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                handler.postDelayed({ refreshStatus() }, 800L)
+            }
+        )
+        val row4 = row(this,
             primaryButton(this, "重新运行首次引导 / 校准") {
                 SettingsStore.resetOnboarding()
                 onboardingActive = true
@@ -383,34 +390,17 @@ class MainActivity : Activity() {
         )
         card.addView(row1)
         card.addView(row2)
+        card.addView(row3)
         card.addView(row4)
         box.addView(card)
 
-        val a11yCard = card(this, "无障碍服务说明（可选）")
-        a11yCard.addView(label(this, "仅开启日志、不开启无障碍，可能遇到的问题：", 12.5f, AppUi.TEXT).apply {
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(0, dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f))
-        })
+        val a11yCard = card(this, "必需权限说明（应用列表 + 无障碍）")
         a11yCard.addView(label(this,
-            "• 系统面板静默退出时轮盘滞留：点击空白与“上滑进最近任务”会留下日志，但上滑取消面板、返回键关闭、面板超时自行收起等情况不会产生对应日志，轮盘要等到下一次触摸屏幕才被当作点击空白关闭。\n" +
-            "• 点击 Flyme 原生六键后轮盘可能不收起：原生按钮点击由系统面板直接消费，部分情况不会留下可匹配的关闭日志。\n" +
-            "• 无法自动校准与按实测重绘：系统图标节点的位置只能通过无障碍读取，未开启时只能使用内置默认几何（按 1368×3192 实测），不同分辨率或系统版本可能有偏差。\n" +
-            "• 无法使用绘制回退：若“显示在其他应用上层”权限不可用，不能改用无障碍悬浮窗绘制，轮盘不会出现。",
-            12f))
-        a11yCard.addView(label(this, "开启无障碍可以修复 / 补充：", 12.5f, AppUi.TEXT).apply {
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(0, dp(this@MainActivity, 10f), 0, dp(this@MainActivity, 2f))
-        })
-        a11yCard.addView(label(this,
-            "• 面板退出跟随：轮盘显示期间每 220ms 检查原生面板图标节点，面板以任何方式消失（上滑取消、超时、返回等）都同步收起轮盘，不再依赖特定日志。\n" +
-            "• 原生按钮点击兜底：收到 Flyme 原生快捷按钮的点击事件时立即收起轮盘。\n" +
-            "• 自动校准与实时重绘：读取系统图标节点拟合圆心、半径与角度，每次唤出按实测位置对齐，适配横竖屏与不同分辨率。\n" +
+            "• 应用列表权限（获取应用使用情况）：读取已安装应用列表，供轮盘组管理页选择应用图标，必须在系统设置中为本应用开启。\n" +
+            "• 无障碍服务（必需）：首次唤起系统手势校准时读取系统实际画出的图标数量与节点位置；横竖屏变化后重新采样；绘制轮盘组之前先确定运行态几何，绘制后不再重绘。\n" +
             "• 绘制回退通道：悬浮窗权限不可用时改用无障碍悬浮窗（TYPE_ACCESSIBILITY_OVERLAY）绘制。\n" +
-            "• 诊断补充：记录前台应用包名等日志信息。",
+            "• 手势显隐、左右判定与方向切换判定全部由 Shizuku 日志 + 系统屏幕宽高完成，无障碍不参与任何显隐判定。",
             12f))
-        a11yCard.addView(label(this,
-            "手势是否出现仍由 Shizuku 日志判定（同 Tasker 脚本），无障碍不参与显示判定；不开启也能正常显示轮盘和点击按钮。",
-            12f).apply { setPadding(0, dp(this@MainActivity, 8f), 0, 0) })
         box.addView(a11yCard)
 
         val info = card(this, "实现对应关系（源自 Tasker 脚本）")
@@ -418,7 +408,7 @@ class MainActivity : Activity() {
             "• SystemGesture-BottomPressDetect 的 [-1] ACTION_DOWN，正则 x=(\\d+)\\. 与 500/1080 比较 → 判定 Left/Right，并关闭「点击空白」监听（Profile 56）\n" +
             "• ActivityManager: ... com.flyme.ACTION_STOP_ONE_HANDED from system → 有左右值时显示拱形按钮，随后清空左右值（Profile 82 / Task 83）\n" +
             "• 显示后延迟 400ms 启用「点击空白」监听；SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing 命中后关闭监听并收起全部按钮（Profile 84 / Task 64）\n" +
-            "• 默认几何按 1368×3192 实测系统 7 图标弧设置；每次唤出手势都会用无障碍节点重新拟合圆心、半径、角度并立即重绘\n" +
+            "• 首次校准读取系统手势实际画出的图标数量与圆心、半径、弧度；连续同方向直接按运行态几何一次绘制，横竖屏变化时清空运行态几何并重新采样后再绘制\n" +
             "• 按钮动作类型、内边距、网格列数等交互参考 LumiaGG/GestureEVO（详见「设置 → 关于」）；辅助图标直径固定 ${ICON_DIAMETER_DP}dp 对齐 Flyme 原生六键", 12f))
         box.addView(info)
     }
@@ -532,13 +522,15 @@ class MainActivity : Activity() {
         val (sw, sh) = OverlayController.screenSize(this)
         val geo = ArcLayout.defaultGeometry(s, sw, sh)
         base.addView(label(this,
+            "系统图标数 ${ArcLayout.systemIconCount(s)} · " +
             "圆心比例 (${s.arcCenterXRatio.toString().take(7)}, ${s.arcCenterYRatio.toString().take(7)}) · " +
             "基准半径 ${geo.radius.roundToInt()}px（比例 ${s.arcRadiusRatio.toString().take(7)}）· " +
             "角度 ${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° · " +
-            if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）", 12f))
+            if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（首次唤出会自动实测对齐）", 12f))
+        val sysIcons = ArcLayout.systemIconCount(s)
         base.addView(label(this,
-            "三列同心圆以系统手势第 4 个图标所在射线为对齐基点：第 2 列为系统 7 个图标，第 1 列（外侧）首环 7 个与其径向一一对齐，超过 7 个扩到 9、11… 的下一环，第 3 列（内侧）固定 3 个；" +
-                "第 1 / 3 列与系统图标至少保持 0.6 倍图标直径的边缘间隔（当前间距倍数 ${s.dualArcGapRings}，低于下限时按下限）。图标直径固定 ${ICON_DIAMETER_DP}dp。校准会实测系统 7 个图标并同时重算圆心、半径与角度。", 12f))
+            "三列同心圆以系统手势中间图标所在射线为对齐基点：第 2 列为系统 $sysIcons 个图标，第 1 列（外侧）首环 $sysIcons 个与其径向一一对齐，超过后扩到 ${sysIcons + 2}、${sysIcons + 4}… 的下一环，第 3 列（内侧）固定 3 个；" +
+                "第 1 / 3 列与系统图标至少保持 0.6 倍图标直径的边缘间隔（当前间距倍数 ${s.dualArcGapRings}，低于下限时按下限）。图标直径固定 ${ICON_DIAMETER_DP}dp。首次校准会读取系统实际画出的图标数量与圆心、半径、弧度。", 12f))
         base.addView(seekRow(this, "按钮数量", s.buttonCount, 1, 8, " 个") {
             s.buttonCount = it; SettingsStore.save()
         })
@@ -594,7 +586,7 @@ class MainActivity : Activity() {
             s.plusMode = it; SettingsStore.save()
         })
         if (s.plusMode) {
-            base.addView(seekRow(this, "第 1 列最多外扩环数（首环 7 个，铺满扩到 9 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
+            base.addView(seekRow(this, "第 1 列最多外扩环数（首环 $sysIcons 个，铺满扩到 ${sysIcons + 2} 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save()
             })
             base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距，下限 0.6 图标边缘间隔）",
@@ -952,9 +944,12 @@ class MainActivity : Activity() {
         tv.text = buildString {
             append("Shizuku：$shizuku  |  日志：$readLogs\n")
             append("悬浮窗权限：${if (alertWindow) "已授予 ✓" else "未授予 ✗"}  |  ")
+            append("应用列表权限：${if (isUsageAccessEnabled(this@MainActivity)) "已授予 ✓" else "未授予 ✗（必需）"}\n")
             append("绘制通道：${OverlayController.currentChannel()}\n")
-            append("无障碍回退：${if (isAccessibilityEnabled()) "已开启 ✓" else "未开启（可选）"}  |  ")
+            append("无障碍（必需）：${if (isAccessibilityEnabled()) "已开启 ✓" else "未开启 ✗"}  |  ")
             append("日志监听：${if (LogcatMonitorService.isRunning) "运行中 ✓" else "未运行"}\n")
+            append("系统图标数：${SettingsStore.get().systemIconCount.takeIf { it > 0 } ?: "未首次校准"}  |  ")
+            append("运行态几何：${if (ArcLayout.liveGeometry != null) "已就绪" else "未采样"}\n")
             append("当前前台：${GestureCoordinator.foregroundPackage ?: "未知"}  |  ")
             append("增强按钮：${if (OverlayController.isShowing) "显示中" else "已收起"}")
         }
