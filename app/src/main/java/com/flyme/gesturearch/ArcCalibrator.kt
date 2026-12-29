@@ -24,7 +24,12 @@ object ArcCalibrator {
 
     /** 原生手势面板探测结果：系统 UI 窗口节点数、图标簇数量与最大簇点数 */
     data class PanelProbe(val nodes: Int, val clusters: Int, val maxCluster: Int) {
-        val present: Boolean get() = maxCluster >= 4
+        /**
+         * 原生面板固定是弧形排列的 7 个同尺寸图标（动画初期可能少一两个），通常只有 1 簇。
+         * 面板退出后系统窗口里仍会出现其他成组同尺寸节点（实测 3 簇、最大簇 13 点），
+         * 若只判断「最大簇 >= 4」会把桌面/系统界面误判为面板仍在，轮盘就不会跟随收起。
+         */
+        val present: Boolean get() = clusters in 1..2 && maxCluster in 5..8
     }
 
     private data class NodeSample(
