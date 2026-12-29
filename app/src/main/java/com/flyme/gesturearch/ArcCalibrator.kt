@@ -131,7 +131,11 @@ object ArcCalibrator {
         panelShownAtMs = System.currentTimeMillis()
         pendingAutoGeo = null
         if (currentService == null && !armed) return
+        val (sw, sh) = OverlayController.screenSize(App.appContext)
+        val landscape = ArcLayout.isLandscape(sw, sh)
+        // 横屏系统手势面板存活时间较短，采样提前并加密，尽快贴合系统 7 图标弧
         val delays = if (armed) longArrayOf(200L, 500L, 850L, 1_250L, 1_750L, 2_300L)
+                     else if (landscape) longArrayOf(100L, 240L, 420L, 680L, 1_000L, 1_500L)
                      else longArrayOf(220L, 520L, 880L, 1_350L, 1_900L, 2_600L)
         for (delay in delays) {
             mainHandler.postDelayed({
@@ -304,8 +308,11 @@ object ArcCalibrator {
                 abs(geo.endAngle - old.endAngle) > 0.6f
             if (!changed) {
                 pendingAutoGeo = null
-                if (!s.calibrated || s.calibratedNodeCount != fit.pointCount) {
+                if (!s.calibrated || s.calibratedNodeCount != fit.pointCount ||
+                    (ArcLayout.isLandscape(screenW, screenH) && !s.landscapeCalibrated)
+                ) {
                     s.calibrated = true
+                    if (ArcLayout.isLandscape(screenW, screenH)) s.landscapeCalibrated = true
                     s.calibratedAtMs = now
                     s.calibratedNodeCount = fit.pointCount
                     SettingsStore.save()
@@ -313,8 +320,9 @@ object ArcCalibrator {
                 }
                 return
             }
-            // 系统面板刚出现时图标可能还在动画中：未稳定前要求连续两次拟合一致才写回
-            val settled = now - panelShownAtMs >= 650L
+            // 竖屏面板刚出现时图标可能还在动画中：未稳定前要求连续两次拟合一致才写回；
+            // 横屏面板存活短，7 点拟合已通过圆残差与 7 槽等距严格校验，直接写回避免来不及校准
+            val settled = now - panelShownAtMs >= 650L || ArcLayout.isLandscape(screenW, screenH)
             val pending = pendingAutoGeo
             if (!settled && (pending == null || !geometryClose(pending, geo))) {
                 pendingAutoGeo = geo

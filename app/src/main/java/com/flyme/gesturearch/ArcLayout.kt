@@ -91,8 +91,8 @@ object ArcLayout {
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
         val base = baseSize(screenW, screenH)
         return if (isLandscape(screenW, screenH)) {
-            ArcGeometry(cx = -0.15f * base, cy = 0.5f * screenH,
-                radius = 0.62f * base, startAngle = -30f, endAngle = 30f)
+            ArcGeometry(cx = -0.09f * base, cy = 0.54f * screenH,
+                radius = 0.74f * base, startAngle = -36f, endAngle = 36f)
         } else {
             ArcGeometry(cx = 0f, cy = screenH.toFloat(),
                 radius = 0.62f * base, startAngle = -81f, endAngle = -9f)
