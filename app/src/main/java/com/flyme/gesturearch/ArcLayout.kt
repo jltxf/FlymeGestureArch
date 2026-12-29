@@ -18,8 +18,10 @@ import kotlin.math.sqrt
  *   默认值来自 1368x3192 真机实测（圆心在左下角内侧下方，半径约 0.62×短边，角度约 -81°~-9°）。
  * - 每次唤出手势时，由无障碍节点实测这 7 个图标中心，最小二乘拟合圆心/半径/弧度，
  *   再据此推导列一（外侧）、列三（内侧）及扩张环的半径与弧度，横竖屏与不同屏幕比例共用同一套算法。
- * - 第 2 列 = 系统手势绘制的 7 个图标，第 3 列（内侧）固定 3 个、第 1 列（外侧）首环 7 个，
+ * - 第 2 列 = 系统手势绘制的图标，第 3 列（内侧）固定 3 个、第 1 列（外侧）首环与系统图标数一致，
  *   均以系统第 4 个图标所在射线为对称基点，左右侧沿屏幕竖轴镜像。
+ * - 列数策略（按 App 实际绘制的列计）：竖屏固定 3 列（第 3 列 + 第 1 列 + 第 1 列外扩列）；
+ *   横屏默认同样 3 列，装不下全部已配置图标时按屏幕安全区逐列外扩，最多再扩 2 列（共 5 列）。
  */
 object ArcLayout {
 
@@ -131,12 +133,15 @@ object ArcLayout {
      * 三列同心圆布局（对应参考图标注的 1/2/3 列），容量按结构固定、不再由逐点越界裁剪：
      * - 第 2 列 = Flyme 系统手势绘制的 7 个图标，半径 nativeRadius、角度步长 systemStep；
      * - 第 3 列 = 系统弧内侧一列，固定 3 个（对齐系统第 2/4/6 个图标的射线）；
-     * - 第 1 列 = 系统弧外侧一列，首环固定 7 个（与系统 7 条射线完全相同，径向一一对齐）；
-     *   超过 7 个自动扩到下一环，容量按屏幕安全区尽可能递增（9/8、11/10…），直到放不下比上一环更多的图标才停止。
-     * 所有环以「系统第 4 个图标」的射线为对称基点向两侧展开。
+     * - 第 1 列 = 系统弧外侧一列，首环 N 个（与系统 N 条射线完全相同，径向一一对齐）；
+     *   超过 N 个自动扩到下一环，容量按屏幕安全区尽可能递增（9/8、11/10…），直到安全区放不下才停止。
+     * 首环与第 3 列严格跟随系统弧的起止角；外扩环以系统弧中点对称优先，越界时居中到屏幕安全角度窗口。
+     * 竖屏最多 2 个 OUTER 环（共 3 列），横屏最多 4 个 OUTER 环（共 5 列），按实际图标数按需生成。
      */
     private fun buildRingPlan(
-        settings: AppSettings, screenW: Int, screenH: Int, density: Float
+        settings: AppSettings, screenW: Int, screenH: Int, density: Float,
+        /** 本次实际要画的 OUTER 图标数；null = 取该方向允许的最大列数（用于编辑页上限与容量诊断） */
+        requiredOuter: Int? = null
     ): RingPlan {
         val geo = resolvedGeometry(settings, screenW, screenH)
         val native = nativeRadius(settings, geo.radius, density)
@@ -192,9 +197,18 @@ object ArcLayout {
         // 第 1 列：首环与系统图标数一一对应；外扩环优先按系统中心射线对称展开并尽量递增容量，
         // 放不下时先逐点 -1 递减（支持 8/10/12… 偶数容量），仍越界则居中到该环安全角度窗口。
         val rings = ArrayList<Pair<Float, List<Float>>>()
-        val maxRings = settings.outerMaxRings.coerceIn(1, 6)
+        // 列数策略（按 App 实际绘制的列计，系统第 2 列不计）：
+        // - 竖屏固定 3 列：第 3 列 + 第 1 列首环 + 第 1 列外扩列（OUTER 共 2 环）；
+        // - 横屏默认同样 3 列，若这三列装不下全部已配置图标，按屏幕安全区逐列外扩，
+        //   最多再扩 2 列（第 1 列扩列、再扩一列，共 5 列 = OUTER 共 4 环）。
+        // 是否真的能扩出列，仍由该半径下的屏幕安全区判定（chosen == null 即止）。
+        val landscape = isLandscape(screenW, screenH)
+        val ringLimit = settings.outerMaxRings.coerceIn(1, 6)
+        val maxRings = minOf(ringLimit, if (landscape) 4 else 2)
         var prevCap = 0
         for (idx in 0 until maxRings) {
+            // 横屏按需扩列：前 3 列（首环 + 1 外扩环）已容纳全部图标时不再扩列
+            if (requiredOuter != null && idx >= 2 && rings.sumOf { it.second.size } >= requiredOuter) break
             val radius = native + (idx + 1) * ringGap
             if (idx == 0) {
                 val angles = (0 until sysIcons).map { k -> geo.startAngle + k * sysStep }
@@ -204,7 +218,10 @@ object ArcLayout {
             }
             var cap = sysIcons + 2 * idx
             var chosen: List<Float>? = null
-            while (cap >= prevCap) {
+            // 横屏外环安全角度窗口会随半径增大而收窄，允许容量略低于上一环（但至少 4 个），
+            // 否则「横屏能容纳 5 列就扩 2 列」会因差 1 个槽位被整列丢弃。
+            val capFloor = min(prevCap, 4)
+            while (cap >= capFloor) {
                 val ratio = (ringGap / (2f * radius)).coerceIn(0f, 0.98f)
                 val step = Math.toDegrees(2.0 * asin(ratio.toDouble())).toFloat()
                 val centers = listOfNotNull(mid, safeAngleCenter(radius))
@@ -227,9 +244,11 @@ object ArcLayout {
 
     /** 全部三列槽位：第 3 列(INNER) 3 个在前，第 1 列及其外扩环(OUTER)按环序铺开 */
     fun ringSlots(
-        settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
+        settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float,
+        /** 非 null 时按实际图标数按需扩列；null = 该方向允许的最大列数（编辑页/预览/容量诊断） */
+        requiredOuter: Int? = null
     ): List<Slot> {
-        val plan = buildRingPlan(settings, screenW, screenH, density)
+        val plan = buildRingPlan(settings, screenW, screenH, density, requiredOuter)
         val iconPx = ICON_DIAMETER_DP * density
         val half = iconPx / 2f
         val margin = 2f * density
@@ -289,7 +308,8 @@ object ArcLayout {
         innerCount: Int,
         outerCount: Int
     ): List<Slot> {
-        val all = ringSlots(settings, side, screenW, screenH, density)
+        // 实际绘制：竖屏固定 3 列；横屏在前 3 列装不下 outerCount 个图标时按需逐列外扩（最多 5 列）
+        val all = ringSlots(settings, side, screenW, screenH, density, requiredOuter = outerCount)
         val result = ArrayList<Slot>()
         val innerSlots = all.filter { it.zone == ArcZone.INNER }
         val takeInner = innerCount.coerceIn(0, innerSlots.size)
@@ -458,7 +478,9 @@ object ArcLayout {
     }
 
     /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与本次实测几何 */
-    fun describeGeometry(settings: AppSettings, screenW: Int, screenH: Int, density: Float): String {
+    fun describeGeometry(
+        settings: AppSettings, screenW: Int, screenH: Int, density: Float, drawnColumns: Int? = null
+    ): String {
         val live = liveGeometry?.let { if (isReasonableGeometry(it, screenW, screenH)) it else null }
         val remembered = ArcMemory.remembered(screenW, screenH)
         val geo = live ?: resolvedGeometry(settings, screenW, screenH)
@@ -468,11 +490,13 @@ object ArcLayout {
             remembered != null -> "已记忆几何"
             else -> "默认兜底"
         }
+        val policy = if (isLandscape(screenW, screenH)) "横屏默认3列/容量不足最多5列" else "竖屏固定3列"
         return "屏幕 ${screenW}x${screenH} density=$density " +
                 "几何来源=$source " +
                 "圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) 半径${geo.radius.roundToInt()} " +
                 "角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° " +
-                "容量(第3列+第1列各环)=${caps.joinToString("+")}"
+                "容量(第3列+第1列各环)=${caps.joinToString("+")} 列数策略=$policy" +
+                (drawnColumns?.let { " 本次绘制列数=$it" } ?: "")
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {

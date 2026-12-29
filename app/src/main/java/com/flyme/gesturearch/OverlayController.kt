@@ -193,7 +193,7 @@ object OverlayController {
         val channel = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             "悬浮窗权限" else "无障碍悬浮窗"
         EventHub.log("悬浮窗", "INFO",
-            "[$channel] ${if (preview) "预览" else "显示"} ${side.display} 按钮 ×${items.size}（三列同心圆，以系统第 4 个图标为基点，无＋号），模式 ${settings.layoutMode}")
+            "[$channel] ${if (preview) "预览" else "显示"} ${side.display} 按钮 ×${items.size}（同心圆轮盘组，以系统第 4 个图标为基点，无＋号），模式 ${settings.layoutMode}")
     }
 
     private fun buildRenderItems(
@@ -217,14 +217,14 @@ object OverlayController {
         )
         val shownInner = slots.count { it.zone == ArcZone.INNER }
         val shownOuter = slots.count { it.zone == ArcZone.OUTER }
+        val drawnColumns = slots.map { it.ringIndex }.distinct().size
+        val diag = ArcLayout.describeGeometry(settings, screenW, screenH, density, drawnColumns)
         if (shownInner < inner.size || shownOuter < outer.size) {
             EventHub.log("悬浮窗", "WARN",
-                "三列槽位不足：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size} 个可绘制；" +
-                        ArcLayout.describeGeometry(settings, screenW, screenH, density))
+                "槽位不足：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size} 个可绘制；$diag")
         } else {
             EventHub.log("悬浮窗", "DEBUG",
-                "三列槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size}；" +
-                        ArcLayout.describeGeometry(settings, screenW, screenH, density))
+                "槽位（图标直径固定 ${ICON_DIAMETER_DP}dp）：第 3 列 $shownInner/${inner.size}、第 1 列 $shownOuter/${outer.size}；$diag")
         }
         return slots.mapNotNull { slot ->
             val list = if (slot.zone == ArcZone.INNER) inner else outer

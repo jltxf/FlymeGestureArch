@@ -534,7 +534,9 @@ class MainActivity : Activity() {
         val sysIcons = ArcLayout.systemIconCount(s)
         base.addView(label(this,
             "三列同心圆以系统手势中间图标所在射线为对齐基点：第 2 列为系统 $sysIcons 个图标，第 1 列（外侧）首环 $sysIcons 个与其径向一一对齐，超过后扩到 ${sysIcons + 2}、${sysIcons + 4}… 的下一环，第 3 列（内侧）固定 3 个；" +
-                "第 1 / 3 列与系统图标至少保持 0.6 倍图标直径的边缘间隔（当前间距倍数 ${s.dualArcGapRings}，低于下限时按下限）。图标直径固定 ${ICON_DIAMETER_DP}dp。首次校准会读取系统实际画出的图标数量与圆心、半径、弧度。", 12f))
+                "第 1 / 3 列与系统图标至少保持 0.6 倍图标直径的边缘间隔（当前间距倍数 ${s.dualArcGapRings}，低于下限时按下限）。图标直径固定 ${ICON_DIAMETER_DP}dp。" +
+                "列数策略：竖屏固定 3 列（第 3 列 + 第 1 列 + 第 1 列外扩列）；横屏默认 3 列，装不下全部图标且屏幕安全区允许时逐列外扩，最多扩 2 列（共 5 列）。" +
+                "首次校准会读取系统实际画出的图标数量与圆心、半径、弧度。", 12f))
         base.addView(seekRow(this, "按钮数量", s.buttonCount, 1, 8, " 个") {
             s.buttonCount = it; SettingsStore.save()
         })
@@ -590,7 +592,7 @@ class MainActivity : Activity() {
             s.plusMode = it; SettingsStore.save()
         })
         if (s.plusMode) {
-            base.addView(seekRow(this, "第 1 列最多外扩环数（首环 $sysIcons 个，铺满扩到 ${sysIcons + 2} 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
+            base.addView(seekRow(this, "第 1 列最多外扩环数（竖屏固定 3 列；横屏容量不足时最多 5 列，此值为绝对上限）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save()
             })
             base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距，下限 0.6 图标边缘间隔）",

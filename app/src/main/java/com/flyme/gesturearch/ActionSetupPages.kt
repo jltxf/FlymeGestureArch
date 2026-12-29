@@ -216,7 +216,8 @@ object ActionSetupPages {
         val limit = if (zone == ArcZone.INNER) (rings.firstOrNull() ?: 3) else outerCaps.sum()
         val sysIcons = ArcLayout.systemIconCount(settings)
         box.addView(hint(activity,
-            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "第 3 列固定只放 3 个图标，与系统图标射线对齐" else "第 1 列首环 $sysIcons 个（对齐系统 $sysIcons 个图标），超过后自动扩到容量更大的下一环：${outerCaps.joinToString(" + ")}"}"
+            "当前 ${list.size} / $limit 个图标；${if (zone == ArcZone.INNER) "第 3 列固定只放 3 个图标，与系统图标射线对齐" else "第 1 列首环 $sysIcons 个（对齐系统 $sysIcons 个图标），超过后自动扩到容量更大的下一环：${outerCaps.joinToString(" + ")}"}" +
+            "；列数策略：竖屏固定 3 列，横屏装不下时按屏幕安全区最多扩 2 列（共 5 列）"
         ))
         val card = tile(activity, "已添加的动作（${list.size}）")
         list.forEachIndexed { idx, action ->
