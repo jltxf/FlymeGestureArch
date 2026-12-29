@@ -61,6 +61,8 @@ object OverlayController {
     private var lastActions: List<QuickAction> = emptyList()
     private var lastDetectedCenters: List<PointF>? = null
     private var lastPreview = false
+    /** 当前已绘制的按钮中心与动作，供系统拦截触摸时按日志坐标命中 */
+    @Volatile private var renderedItems: List<RenderItem> = emptyList()
 
     fun registerFallbackService(service: AccessibilityService?) {
         fallbackService = service
@@ -164,6 +166,7 @@ object OverlayController {
             }
         }
         overlays.addAll(pending)
+        renderedItems = items
         isShowing = true
         for (item in pending) {
             val btn = item.view
@@ -240,6 +243,7 @@ object OverlayController {
         if (overlays.isEmpty()) return
         val current = overlays.toList()
         overlays.clear()
+        renderedItems = emptyList()
         isShowing = false
         lastSide = null
         val wm = lastWm
@@ -342,13 +346,7 @@ object OverlayController {
             false
         }
         container.setOnClickListener {
-            if (!longPressFeedbackFired) playTapFeedback(context, wm, windowType, center, diameter)
-            GestureCoordinator.onActionClicked(action.label)
-            val effective = if (action.smallWindow &&
-                (action.type == ActionType.OPEN_APP || action.type == ActionType.OPEN_APP_SMALL_WINDOW)) {
-                action.copyAction().apply { type = ActionType.OPEN_APP_SMALL_WINDOW }
-            } else action
-            ActionExecutor.execute(context, effective)
+            triggerAction(action, center, context, playFeedback = !longPressFeedbackFired)
         }
         container.setOnLongClickListener {
             longPressFeedbackFired = true
@@ -361,6 +359,48 @@ object OverlayController {
             true
         }
         return container
+    }
+
+    /**
+     * 系统手势面板显示期间，Flyme 会拦截部分落在轮盘内环的触摸（logcat 中
+     * interceptMotionBeforeQueueing result=[1]、mActionNotpassToUser=true），
+     * 悬浮窗 View 收不到 ACTION_DOWN/UP。此时用系统日志里的 MotionEvent 坐标命中已绘制的按钮。
+     */
+    fun hitTest(x: Float, y: Float): Pair<PointF, QuickAction>? {
+        if (!isShowing || lastPreview) return null
+        val density = App.appContext.resources.displayMetrics.density
+        val radius = ICON_DIAMETER_DP * density / 2f + 6f * density
+        val maxDist2 = radius * radius
+        var best: RenderItem? = null
+        var bestDist2 = Float.MAX_VALUE
+        for (item in renderedItems) {
+            val dx = item.center.x - x
+            val dy = item.center.y - y
+            val d2 = dx * dx + dy * dy
+            if (d2 <= maxDist2 && d2 < bestDist2) {
+                bestDist2 = d2
+                best = item
+            }
+        }
+        return best?.let { it.center to it.action }
+    }
+
+    /** 按钮点击的统一执行入口：白圈+震动反馈、收起轮盘、执行动作 */
+    fun triggerAction(action: QuickAction, center: PointF, context: Context, playFeedback: Boolean = true) {
+        if (playFeedback) {
+            val wm = lastWm
+            val type = lastWindowType
+            if (wm != null && type != 0) {
+                val diameter = (ICON_DIAMETER_DP * context.resources.displayMetrics.density).roundToInt()
+                playTapFeedback(context, wm, type, center, diameter)
+            }
+        }
+        GestureCoordinator.onActionClicked(action.label)
+        val effective = if (action.smallWindow &&
+            (action.type == ActionType.OPEN_APP || action.type == ActionType.OPEN_APP_SMALL_WINDOW)) {
+            action.copyAction().apply { type = ActionType.OPEN_APP_SMALL_WINDOW }
+        } else action
+        ActionExecutor.execute(context, effective)
     }
 
     /** 点击图标反馈：白圈从图标边缘放大淡出 + 短促震动；独立非触摸窗口，按钮收起后动画继续播完 */

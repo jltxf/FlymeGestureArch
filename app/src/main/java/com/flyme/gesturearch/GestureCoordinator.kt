@@ -275,16 +275,35 @@ object GestureCoordinator {
      */
     fun onBlankTouch(raw: String = "") {
         val settings = SettingsStore.get()
-        if (!blankTouchArmed || !settings.closeOnBlankTouch || !OverlayController.isShowing) {
+        if (!OverlayController.isShowing) {
             EventHub.log("手势", "DEBUG", "忽略空白触摸（未显示或空白监听未启用）")
             return
         }
-        // 只把带 ACTION_DOWN 的 MotionEvent 当作空白点击，结果行/抬起事件不参与关闭
+        // 只把带 ACTION_DOWN 的 MotionEvent 当作点击，结果行/抬起事件不参与处理
         if (raw.isNotBlank() && !raw.contains("ACTION_DOWN", ignoreCase = true)) return
         if (OverlayController.buttonPressed ||
             System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
         ) {
             EventHub.log("手势", "DEBUG", "正在点击增强按钮，忽略空白触摸关闭")
+            return
+        }
+        // Flyme 原生手势面板会拦截部分落在轮盘内环的触摸（result=[1]、mActionNotpassToUser），
+        // 此时悬浮窗 View 收不到事件，但系统日志仍带完整坐标；命中已绘制按钮则直接执行该动作。
+        if (raw.isNotBlank()) {
+            val x = Regex("x=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            val y = Regex("y=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            if (x != null && y != null) {
+                val hit = OverlayController.hitTest(x, y)
+                if (hit != null) {
+                    EventHub.log("手势", "INFO",
+                        "系统拦截触摸命中增强按钮「${hit.second.label}」（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 按日志坐标执行")
+                    OverlayController.triggerAction(hit.second, hit.first, App.appContext)
+                    return
+                }
+            }
+        }
+        if (!blankTouchArmed || !settings.closeOnBlankTouch) {
+            EventHub.log("手势", "DEBUG", "忽略空白触摸（未显示或空白监听未启用）")
             return
         }
         cancelBlankClose()
