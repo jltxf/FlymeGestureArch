@@ -107,6 +107,8 @@ data class AppSettings(
     var closeOnBlankTouch: Boolean = true,    // 点击空白时同步关闭增强按钮
     var logBuffers: String = "main,system,crash,events,kernel",
     var logLooseMatch: Boolean = true,        // 宽松匹配：兼容不同 Flyme 版本的 SystemGesture 日志格式
+    var iconRunLog: Boolean = true,           // 轮盘组图标运行日志：记录点击入口、命中坐标与动作执行结果
+    var actionToast: Boolean = false,         // 点击图标后显示 Toast 提示（默认关闭，结果仍写入运行日志）
     var autoHideMs: Long = 0L,                // 0=不自动超时，完全跟随 Flyme 原生手势面板存活；>0 时作为兜底
     var closeSystemGestureOnAction: Boolean = true,   // 点击增强按钮后主动取消 Flyme 原生手势面板
     var closeSystemGestureMethod: String = "BACK", // BROADCAST_TAP / BROADCAST / TAP / BACK / NONE

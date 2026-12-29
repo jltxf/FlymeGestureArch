@@ -29,6 +29,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 拱形快捷按钮绘制控制器：
@@ -351,11 +352,16 @@ object OverlayController {
         container.setOnLongClickListener {
             longPressFeedbackFired = true
             playTapFeedback(context, wm, windowType, center, diameter)
-            if (action.longPressType == ActionType.NONE) return@setOnLongClickListener false
-            GestureCoordinator.onActionClicked(action.label)
-            ActionExecutor.execute(context, QuickAction(
-                action.label, action.icon, action.longPressType, action.longPressValue, true
-            ))
+            if (action.longPressType == ActionType.NONE) {
+                if (SettingsStore.get().iconRunLog) {
+                    EventHub.log("图标", "DEBUG", "长按「${action.label}」未配置长按动作")
+                }
+                return@setOnLongClickListener false
+            }
+            triggerAction(
+                QuickAction(action.label, action.icon, action.longPressType, action.longPressValue, true),
+                center, context, playFeedback = false, source = "长按"
+            )
             true
         }
         return container
@@ -385,8 +391,37 @@ object OverlayController {
         return best?.let { it.center to it.action }
     }
 
+    /** 点击未命中时的诊断描述：已绘制图标数、命中半径与最近图标距离，便于排查“点击图标没反应” */
+    fun describeNearest(x: Float, y: Float): String {
+        val density = App.appContext.resources.displayMetrics.density
+        val radius = ICON_DIAMETER_DP * density / 2f + 6f * density
+        var nearest: RenderItem? = null
+        var bestDist = Float.MAX_VALUE
+        for (item in renderedItems) {
+            val d = sqrt((item.center.x - x).toDouble() * (item.center.x - x) +
+                (item.center.y - y).toDouble() * (item.center.y - y)).toFloat()
+            if (d < bestDist) {
+                bestDist = d
+                nearest = item
+            }
+        }
+        val near = nearest?.let {
+            "最近「${it.action.label}」中心(${it.center.x.roundToInt()},${it.center.y.roundToInt()}) 距离 ${bestDist.roundToInt()}px"
+        } ?: "无已绘制图标"
+        return "已绘制 ${renderedItems.size} 个，命中半径 ${radius.roundToInt()}px，$near"
+    }
+
     /** 按钮点击的统一执行入口：白圈+震动反馈、收起轮盘、执行动作 */
-    fun triggerAction(action: QuickAction, center: PointF, context: Context, playFeedback: Boolean = true) {
+    fun triggerAction(
+        action: QuickAction, center: PointF, context: Context,
+        playFeedback: Boolean = true, source: String = "悬浮窗点击"
+    ) {
+        if (SettingsStore.get().iconRunLog) {
+            EventHub.log("图标", "INFO",
+                "点击「${action.label}」来源=$source 坐标(${center.x.roundToInt()},${center.y.roundToInt()}) " +
+                    "动作=${action.type.name} 参数=${action.value.take(80)} " +
+                    "反馈=${if (playFeedback) "白圈+震动" else "无"}")
+        }
         if (playFeedback) {
             val wm = lastWm
             val type = lastWindowType

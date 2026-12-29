@@ -710,15 +710,55 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
         box.addView(label(this,
-            "MATCH=命中触发规则；RAW=系统原始手势日志。若呼出手势时无 MATCH，点「抓取手势日志」核对真实标签；「录制小窗日志」用于抓取 Flyme 原生小窗打开应用时的真实启动参数。", 12f))
-        box.addView(accentButton(this,
-            if (EventHub.printEnabled) "关闭日志打印" else "打开日志打印") {
-            setLogPrint(!EventHub.printEnabled)
+            "MATCH=命中规则；RAW=系统原始日志；图标=轮盘组图标运行日志。排查点击图标无效时先打开日志打印，再看 [图标/...] 行。", 11.5f))
+        val s = SettingsStore.get()
+        box.addView(checkBox(this, "轮盘组图标运行日志（默认开启）", s.iconRunLog) {
+            s.iconRunLog = it; SettingsStore.save()
+        }.apply {
+            textSize = 12.5f
+            setPadding(0, dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f))
         })
+        box.addView(checkBox(this, "点击图标显示 Toast 提示（默认关闭）", s.actionToast) {
+            s.actionToast = it; SettingsStore.save()
+        }.apply {
+            textSize = 12.5f
+            setPadding(0, dp(this@MainActivity, 2f), 0, dp(this@MainActivity, 2f))
+        })
+        box.addView(compactLogRow(
+            (if (EventHub.printEnabled) "关闭日志打印" else "打开日志打印") to {
+                setLogPrint(!EventHub.printEnabled)
+            },
+            "复制日志" to { copyLogs() },
+            "清空日志" to {
+                EventHub.clearLogs()
+                refreshLogView()
+                Toast.makeText(this, "日志已清空", Toast.LENGTH_SHORT).show()
+            }
+        ))
+        box.addView(compactLogRow(
+            (if (showRawLogs) "只看关键日志" else "显示原始日志") to {
+                showRawLogs = !showRawLogs
+                switchTab(1)
+            },
+            "抓取手势日志" to { captureGestureDiagnostics() },
+            "录制小窗日志" to { captureSmallWindowDiagnostics() }
+        ))
+        box.addView(compactLogRow(
+            "测试小窗启动" to { testSmallWindowLaunch() },
+            "抓取面板节点" to { capturePanelNodes() },
+            "测试 Shell" to {
+                ensureLogPrintOn()
+                val r = ShizukuBridge.execShell("id; dumpsys window policy | head -n 2")
+                EventHub.log("诊断", "INFO", "exit=${r.exitCode}\n${r.stdout}\n${r.stderr}".trim())
+                refreshLogView()
+            }
+        ))
+        // 实时日志固定在最下方，占满其余全部高度，字号 12sp 便于阅读
         val logView = TextView(this).apply {
-            textSize = 11f
+            textSize = 12f
             setTextColor(AppUi.TEXT)
             typeface = android.graphics.Typeface.MONOSPACE
+            setLineSpacing(dp(this@MainActivity, 1f).toFloat(), 1.12f)
             movementMethod = ScrollingMovementMethod()
             background = AppUi.rounded(this@MainActivity, AppUi.CARD, AppUi.ITEM_RADIUS)
             setPadding(dp(this@MainActivity, 12f), dp(this@MainActivity, 12f),
@@ -727,35 +767,27 @@ class MainActivity : Activity() {
         logText = logView
         box.addView(logView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ).apply { setMargins(0, dp(this@MainActivity, 8f), 0, dp(this@MainActivity, 8f)) })
-        box.addView(row(this,
-            primaryButton(this, "复制日志") { copyLogs() },
-            primaryButton(this, "清空日志") {
-                EventHub.clearLogs()
-                refreshLogView()
-                Toast.makeText(this, "日志已清空", Toast.LENGTH_SHORT).show()
-            },
-            primaryButton(this, if (showRawLogs) "只看关键日志" else "显示原始日志") {
-                showRawLogs = !showRawLogs
-                switchTab(1)
-            }
-        ))
-        box.addView(row(this,
-            primaryButton(this, "抓取手势日志") { captureGestureDiagnostics() },
-            primaryButton(this, "录制原生小窗日志") { captureSmallWindowDiagnostics() }
-        ))
-        box.addView(row(this,
-            primaryButton(this, "测试小窗启动") { testSmallWindowLaunch() },
-            primaryButton(this, "抓取原生面板节点") { capturePanelNodes() }
-        ))
-        box.addView(row(this,
-            primaryButton(this, "测试 Shizuku Shell") {
-                ensureLogPrintOn()
-                val r = ShizukuBridge.execShell("id; dumpsys window policy | head -n 2")
-                EventHub.log("诊断", "INFO", "exit=${r.exitCode}\n${r.stdout}\n${r.stderr}".trim())
-                refreshLogView()
-            }
-        ))
+        ).apply { setMargins(0, dp(this@MainActivity, 4f), 0, 0) })
+    }
+
+    /** 实时日志页的紧凑操作按钮行：3 个并排、38dp 高，给日志区域留出足够高度 */
+    private fun compactLogRow(vararg specs: Pair<String, (() -> Unit)?>): LinearLayout {
+        val rowLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        specs.forEach { (label, onClick) ->
+            rowLayout.addView(primaryButton(this, label) { onClick?.invoke() }.apply {
+                textSize = 11.5f
+                setPadding(dp(this@MainActivity, 4f), dp(this@MainActivity, 2f),
+                    dp(this@MainActivity, 4f), dp(this@MainActivity, 2f))
+                layoutParams = LinearLayout.LayoutParams(0, dp(this@MainActivity, 38f), 1f).apply {
+                    setMargins(dp(this@MainActivity, 3f), dp(this@MainActivity, 3f),
+                        dp(this@MainActivity, 3f), dp(this@MainActivity, 3f))
+                }
+            })
+        }
+        return rowLayout
     }
 
     private fun testSmallWindowLaunch() {

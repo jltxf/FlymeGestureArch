@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -14,6 +16,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.min
@@ -75,7 +78,8 @@ object WheelVisualEditor {
             onPlus = { zone ->
                 val list = SettingsStore.get().buttonsFor(GestureSide.LEFT, zone)
                 openSetup(activity, zone, list.size, true)
-            }
+            },
+            onDelete = { zone, idx -> deleteIcon(activity, zone, idx) }
         )
         root.addView(canvasView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -95,7 +99,7 @@ object WheelVisualEditor {
             setShadowLayer(4f, 0f, 2f, Color.argb(180, 0, 0, 0))
         })
         header.addView(TextView(hostCtx).apply {
-            text = "点击 ＋ 添加图标 · 点击图标编辑 · 点击右上角 ✓ 完成（返回键取消）"
+            text = "点击 ＋ 添加图标 · 点击图标编辑 · 长按图标删除 · 点击右上角 ✓ 完成（返回键取消）"
             textSize = 12f
             setTextColor(Color.argb(215, 255, 255, 255))
             setPadding(0, dp(hostCtx, 4f), 0, 0)
@@ -157,6 +161,23 @@ object WheelVisualEditor {
         open(activity)
     }
 
+    /** 长按已有图标（＋号除外）：删除该图标并刷新编辑画布 */
+    private fun deleteIcon(activity: MainActivity, zone: ArcZone, index: Int) {
+        val s = SettingsStore.get()
+        val list = s.buttonsFor(GestureSide.LEFT, zone)
+        if (index !in list.indices) return
+        val removed = list.removeAt(index)
+        SettingsStore.save()
+        EventHub.log("轮盘编辑", "INFO", "长按删除图标「${removed.label}」（${zone.display} 第 ${index + 1} 个）")
+        Toast.makeText(activity, "已删除「${removed.label}」", Toast.LENGTH_SHORT).show()
+        if (isShowing) {
+            val host = hostView
+            if (host != null) host.post { open(activity) } else open(activity)
+        } else {
+            openAsPage(activity)
+        }
+    }
+
     /** 无悬浮窗通道时的降级：在应用内页面显示同样的编辑画布 */
     private fun openAsPage(activity: MainActivity) {
         val root = LinearLayout(activity).apply {
@@ -184,7 +205,7 @@ object WheelVisualEditor {
         })
         root.addView(top)
         root.addView(TextView(activity).apply {
-            text = "点击＋添加图标 · 点击图标编辑 · 满员后不再显示＋号"
+            text = "点击＋添加图标 · 点击图标编辑 · 长按图标删除 · 满员后不再显示＋号"
             textSize = 12f
             setTextColor(AppUi.SUB)
             setPadding(dp(activity, 4f), dp(activity, 6f), 0, dp(activity, 6f))
@@ -210,7 +231,8 @@ object WheelVisualEditor {
                     activity, GestureSide.LEFT, zone, list.size, true,
                     onReturn = { openAsPage(activity) }
                 )
-            }
+            },
+            onDelete = { zone, idx -> deleteIcon(activity, zone, idx) }
         )
         frame.addView(canvasView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -223,7 +245,8 @@ object WheelVisualEditor {
         context: Context,
         private val realGeometry: Boolean,
         private val onIcon: (ArcZone, Int) -> Unit,
-        private val onPlus: (ArcZone) -> Unit
+        private val onPlus: (ArcZone) -> Unit,
+        private val onDelete: (ArcZone, Int) -> Unit
     ) : View(context) {
 
         private val side = GestureSide.LEFT
@@ -245,6 +268,20 @@ object WheelVisualEditor {
         private var tx = 0f
         private var ty = 0f
         private val iconCache = HashMap<String, Drawable?>()
+
+        // 长按删除：按下时记录目标图标，500ms 未抬起且位移未超阈值即删除
+        private val longPressHandler = Handler(Looper.getMainLooper())
+        private var downX = 0f
+        private var downY = 0f
+        private var downIcon: Pair<ArcZone, Int>? = null
+        private var longPressFired = false
+        private val longPressRunnable = Runnable {
+            val target = downIcon ?: return@Runnable
+            longPressFired = true
+            downIcon = null
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onDelete(target.first, target.second)
+        }
 
         private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(settings.backgroundAlpha, 60, 42, 40)
@@ -401,28 +438,71 @@ object WheelVisualEditor {
             return d
         }
 
+        /** 命中＋号空位：返回所属列（先判断＋号，长按＋号不删除） */
+        private fun hitPlus(x: Float, y: Float): ArcZone? {
+            val r = iconRadius * scale * 1.15f
+            for (slot in listOfNotNull(plusInner, plusOuter)) {
+                val dx = x - sx(slot.center.x)
+                val dy = y - sy(slot.center.y)
+                if (dx * dx + dy * dy <= r * r) return slot.zone
+            }
+            return null
+        }
+
+        /** 命中已绘制图标：返回（列, 索引） */
+        private fun hitIcon(x: Float, y: Float): Pair<ArcZone, Int>? {
+            val r = iconRadius * scale * 1.15f
+            for (slot in iconSlots) {
+                val list = if (slot.zone == ArcZone.INNER) innerList else outerList
+                if (slot.actionIndex >= list.size) continue
+                val dx = x - sx(slot.center.x)
+                val dy = y - sy(slot.center.y)
+                if (dx * dx + dy * dy <= r * r) return slot.zone to slot.actionIndex
+            }
+            return null
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.action == MotionEvent.ACTION_UP) {
-                applyTransform()
-                val r = iconRadius * scale * 1.15f
-                // 先判断＋号
-                for (slot in listOfNotNull(plusInner, plusOuter)) {
-                    val dx = event.x - sx(slot.center.x)
-                    val dy = event.y - sy(slot.center.y)
-                    if (dx * dx + dy * dy <= r * r) {
-                        onPlus(slot.zone)
-                        return true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    applyTransform()
+                    longPressFired = false
+                    downX = event.x
+                    downY = event.y
+                    // ＋号位不参与长按删除，只有已绘制图标才武装长按
+                    downIcon = if (hitPlus(event.x, event.y) != null) null else hitIcon(event.x, event.y)
+                    downIcon?.let {
+                        longPressHandler.removeCallbacks(longPressRunnable)
+                        longPressHandler.postDelayed(longPressRunnable, 500L)
                     }
                 }
-                for (slot in iconSlots) {
-                    val list = if (slot.zone == ArcZone.INNER) innerList else outerList
-                    if (slot.actionIndex >= list.size) continue
-                    val dx = event.x - sx(slot.center.x)
-                    val dy = event.y - sy(slot.center.y)
-                    if (dx * dx + dy * dy <= r * r) {
-                        onIcon(slot.zone, slot.actionIndex)
-                        return true
+                MotionEvent.ACTION_MOVE -> {
+                    if (!longPressFired && downIcon != null) {
+                        val slop = 16f * density
+                        if (abs(event.x - downX) > slop || abs(event.y - downY) > slop) {
+                            longPressHandler.removeCallbacks(longPressRunnable)
+                            downIcon = null
+                        }
                     }
+                }
+                MotionEvent.ACTION_UP -> {
+                    longPressHandler.removeCallbacks(longPressRunnable)
+                    downIcon = null
+                    if (!longPressFired) {
+                        applyTransform()
+                        val plus = hitPlus(event.x, event.y)
+                        if (plus != null) {
+                            onPlus(plus)
+                        } else {
+                            hitIcon(event.x, event.y)?.let { onIcon(it.first, it.second) }
+                        }
+                    }
+                    longPressFired = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    longPressHandler.removeCallbacks(longPressRunnable)
+                    downIcon = null
+                    longPressFired = false
                 }
             }
             return true

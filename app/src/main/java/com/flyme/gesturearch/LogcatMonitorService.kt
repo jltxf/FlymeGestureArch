@@ -107,6 +107,8 @@ class LogcatMonitorService : Service() {
                     var totalLines = 0
                     var windowLines = 0
                     var lastRawLogMs = 0L
+                    var lastMatchKey = ""
+                    var lastMatchMs = 0L
                     var lastHeartbeatMs = System.currentTimeMillis()
                     val readerStartMs = lastHeartbeatMs
                     while (!stopped && !Thread.currentThread().isInterrupted) {
@@ -126,7 +128,14 @@ class LogcatMonitorService : Service() {
                             // 仅启动瞬间忽略可能残留的历史回放，防止刚点「启动日志监听」就误弹
                             EventHub.log("logcat", "DEBUG", "启动保护窗内忽略 [$tag] ${message.take(160)}")
                         } else if (kind != null) {
-                            EventHub.log("logcat", "MATCH", "[${kind.name}] [$tag] ${message.take(240)}")
+                            // 短时间内完全相同的命中日志只打印一次，避免 mIsEnteringRecents 等
+                            // 连发日志把实时日志刷花；匹配处理仍然每次照常执行
+                            val matchKey = "$kind|$tag|${message.take(240)}"
+                            if (matchKey != lastMatchKey || now - lastMatchMs >= 400L) {
+                                lastMatchKey = matchKey
+                                lastMatchMs = now
+                                EventHub.log("logcat", "MATCH", "[${kind.name}] [$tag] ${message.take(240)}")
+                            }
                             // 每次触发时读取当前方向下的屏幕宽度，横屏时左右侧判定阈值才正确
                             val (screenW, _) = screenSize()
                             GestureCoordinator.onLogEntry(tag, message, settings, screenW)

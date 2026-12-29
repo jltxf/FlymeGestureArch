@@ -23,6 +23,12 @@ object GestureCoordinator {
     private const val PANEL_WATCH_INTERVAL_MS = 220L
     private const val PANEL_WATCH_MAX_MS = 15_000L
     private const val PANEL_WATCH_MISS_LIMIT = 2
+    /** 单次无障碍节点探测的最长等待时间，超时即丢弃并重试 */
+    private const val PANEL_PROBE_TIMEOUT_MS = 900L
+    /** 连续探测超时达到该次数后停止监测 */
+    private const val PANEL_PROBE_TIMEOUT_LIMIT = 3
+    private const val PANEL_PROBE_RETRY_DELAY_MS = 150L
+    private const val PANEL_PROBE_LOG_INTERVAL_MS = 1_000L
 
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var side: GestureSide? = null
@@ -41,10 +47,14 @@ object GestureCoordinator {
     private var sideRecoveryRunnable: Runnable? = null
     // 轮盘显示期间监测原生手势面板是否仍在（面板退出时同步收起轮盘）
     private var panelWatchGen = 0
+    private var panelProbeToken = 0
     private var panelSeen = false
     private var panelMissCount = 0
+    private var panelTimeoutCount = 0
     private var panelChecking = false
     private var panelWatchStartMs = 0L
+    private var panelLastProbeLogMs = 0L
+    private var panelLastPresent: Boolean? = null
 
     fun isSuppressed(): Boolean = System.currentTimeMillis() < suppressUntilMs
 
@@ -72,9 +82,11 @@ object GestureCoordinator {
     /** 停止原生面板存在性监测（轮盘收起、切换或停止监听时调用） */
     private fun stopPanelWatch() {
         panelWatchGen++
+        panelProbeToken++
         panelChecking = false
         panelSeen = false
         panelMissCount = 0
+        panelTimeoutCount = 0
     }
 
     /**
@@ -88,13 +100,15 @@ object GestureCoordinator {
             EventHub.log("手势", "DEBUG", "无障碍未连接，不监测原生面板退出（仍可用点击空白关闭）")
             return
         }
+        panelLastProbeLogMs = 0L
+        panelLastPresent = null
         val gen = ++panelWatchGen
         panelWatchStartMs = System.currentTimeMillis()
         handler.postDelayed({ pollPanelWatch(gen) }, PANEL_WATCH_INTERVAL_MS)
     }
 
     private fun pollPanelWatch(gen: Int) {
-        if (gen != panelWatchGen || !OverlayController.isShowing) return
+        if (gen != panelWatchGen) return
         if (System.currentTimeMillis() - panelWatchStartMs > PANEL_WATCH_MAX_MS) {
             EventHub.log("手势", "DEBUG", "原生面板监测结束（超过 ${PANEL_WATCH_MAX_MS}ms）")
             stopPanelWatch()
@@ -105,18 +119,42 @@ object GestureCoordinator {
             return
         }
         panelChecking = true
+        val token = ++panelProbeToken
+        // 读取无障碍节点可能被系统 binder 阻塞：超时未返回则丢弃本次，否则 panelChecking 会永久卡在 true
+        handler.postDelayed({
+            if (gen != panelWatchGen || token != panelProbeToken || !panelChecking) return@postDelayed
+            panelChecking = false
+            panelProbeToken++ // 让迟到的旧探测结果失效
+            panelTimeoutCount++
+            EventHub.log("手势", "DEBUG",
+                "原生面板探测超时（${PANEL_PROBE_TIMEOUT_MS}ms 未返回，第 ${panelTimeoutCount} 次）")
+            if (panelTimeoutCount >= PANEL_PROBE_TIMEOUT_LIMIT) {
+                EventHub.log("手势", "DEBUG", "原生面板探测连续超时，停止退出监测（仍可用点击空白关闭）")
+                stopPanelWatch()
+                return@postDelayed
+            }
+            handler.postDelayed({ pollPanelWatch(gen) }, PANEL_PROBE_RETRY_DELAY_MS)
+        }, PANEL_PROBE_TIMEOUT_MS)
         Thread {
-            val present = ArcCalibrator.hasSystemPanelNow()
+            val probe = ArcCalibrator.probeSystemPanel()
             handler.post {
-                if (gen != panelWatchGen || !OverlayController.isShowing) {
-                    panelChecking = false
-                    return@post
-                }
+                // 已被停止或已被超时丢弃的探测结果直接忽略，不触碰新一轮探测的 panelChecking
+                if (gen != panelWatchGen || token != panelProbeToken) return@post
                 panelChecking = false
-                if (present == null) {
+                if (probe == null) {
                     EventHub.log("手势", "DEBUG", "读取原生面板节点失败，停止面板退出监测（仍可用点击空白关闭）")
                     stopPanelWatch()
                     return@post
+                }
+                panelTimeoutCount = 0
+                val present = probe.present
+                val nowMs = System.currentTimeMillis()
+                if (panelLastPresent != present || nowMs - panelLastProbeLogMs >= PANEL_PROBE_LOG_INTERVAL_MS) {
+                    panelLastPresent = present
+                    panelLastProbeLogMs = nowMs
+                    EventHub.log("手势", "DEBUG",
+                        (if (present) "原生面板探测：存在" else "原生面板探测：已消失") +
+                            "（系统节点 ${probe.nodes} 个，图标簇 ${probe.clusters} 个，最大簇 ${probe.maxCluster} 点）")
                 }
                 if (present) {
                     if (!panelSeen) EventHub.log("手势", "DEBUG", "原生手势面板节点存在，开始跟随其退出")
@@ -129,6 +167,8 @@ object GestureCoordinator {
                         return@post
                     }
                 }
+                // 不因 isShowing 瞬时为 false 终止轮询：自动对齐重绘会先 dismiss 再重建窗口，
+                // 轮询链一旦在此 return，面板真正退出时就再也检测不到。轮盘真正收起时由 stopPanelWatch 停止
                 val nextDelay = if (panelSeen && !present) 90L else PANEL_WATCH_INTERVAL_MS
                 handler.postDelayed({ pollPanelWatch(gen) }, nextDelay)
             }
@@ -297,8 +337,14 @@ object GestureCoordinator {
                 if (hit != null) {
                     EventHub.log("手势", "INFO",
                         "系统拦截触摸命中增强按钮「${hit.second.label}」（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 按日志坐标执行")
-                    OverlayController.triggerAction(hit.second, hit.first, App.appContext)
+                    OverlayController.triggerAction(hit.second, hit.first, App.appContext,
+                        source = "系统拦截坐标命中")
                     return
+                }
+                if (SettingsStore.get().iconRunLog) {
+                    EventHub.log("图标", "INFO",
+                        "系统拦截触摸未命中轮盘图标（x=${x.roundToInt()}, y=${y.roundToInt()}）：" +
+                            OverlayController.describeNearest(x, y))
                 }
             }
         }
@@ -428,12 +474,17 @@ object GestureCoordinator {
             m.contains("[-1]") && m.contains("action_down")) {
             return MatchKind.SIDE
         }
-        // 排除本应用通过 am broadcast 自行发出的广播（from shell），避免自触发显示
-        if (m.contains("com.flyme.action_stop_one_handed") && !m.contains("from shell")) return MatchKind.STOP
+        // 排除本应用通过 am broadcast 自行发出的广播（from shell），避免自触发显示；
+        // 只接受系统广播相关 Tag，避免 FlymeSceneRecognitionService / ContentCapture / OkHttp
+        // 等转述旧日志文本被误判成真实广播
+        if ((t.contains("activitymanager") || t.contains("am_wtf") || t.contains("intentfirewall")) &&
+            m.contains("com.flyme.action_stop_one_handed") && !m.contains("from shell")) return MatchKind.STOP
         if (t.contains("mzphonewindowmanager") && m.contains("interceptmotionbeforequeueing")) {
             return MatchKind.BLANK
         }
-        if (m.contains("misenteringrecents") && m.contains("ture")) return MatchKind.PANEL_GONE
+        if (t.contains("systemgesture") && m.contains("misenteringrecents") && m.contains("ture")) {
+            return MatchKind.PANEL_GONE
+        }
         if (t.contains("windowmodeslidgesture") && m.contains("onrecentvisibilitychanged") &&
             m.contains("type = 1")) return MatchKind.PANEL_GONE
         return null

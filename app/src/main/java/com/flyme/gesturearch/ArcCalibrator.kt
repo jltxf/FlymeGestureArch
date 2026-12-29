@@ -22,6 +22,11 @@ import kotlin.math.sqrt
 object ArcCalibrator {
     data class Result(val ok: Boolean, val message: String, val pointCount: Int = 0)
 
+    /** 原生手势面板探测结果：系统 UI 窗口节点数、图标簇数量与最大簇点数 */
+    data class PanelProbe(val nodes: Int, val clusters: Int, val maxCluster: Int) {
+        val present: Boolean get() = maxCluster >= 4
+    }
+
     private data class NodeSample(
         val center: PointF, val w: Float, val h: Float,
         val cls: String, val text: String, val pkg: String
@@ -61,25 +66,26 @@ object ArcCalibrator {
     fun hasAccessibilityService(): Boolean = currentService != null
 
     /**
-     * 当前无障碍窗口树中是否仍有 Flyme 原生手势面板（至少 4 个同尺寸系统图标节点）。
-     * 用于轮盘显示期间跟随原生面板退出，不参与校准写回。
+     * 探测当前无障碍窗口树中是否仍有 Flyme 原生手势面板（至少 4 个同尺寸系统图标节点）。
+     * 只扫描 systemui / systemuitools 窗口，避免遍历前台应用整棵节点树导致耗时或被阻塞。
      * 返回 null 表示无障碍服务未连接/无法读取，调用方不应据此判为“已消失”。
      */
-    fun hasSystemPanelNow(): Boolean? {
+    fun probeSystemPanel(): PanelProbe? {
         val service = currentService ?: return null
         return try {
             val (sw, sh) = OverlayController.screenSize(App.appContext)
             if (sw <= 0 || sh <= 0) return null
             val density = App.appContext.resources.displayMetrics.density
-            val nodes = collectAccessibilityNodes(service)
-            // 只检查系统 UI/手势工具窗口里的节点，避免把前台应用里的同尺寸图标误判成原生面板
-            val sysUiNodes = nodes.filter { isSystemUiPackage(it.pkg) }
-            if (sysUiNodes.size < 4) return false
-            arcPointClusters(sysUiNodes, sw, sh, density).any { it.size >= 4 }
+            val nodes = collectAccessibilityNodes(service, onlySystemUi = true)
+            val clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+            PanelProbe(nodes.size, clusters.size, clusters.maxOfOrNull { it.size } ?: 0)
         } catch (_: Throwable) {
             null
         }
     }
+
+    /** 兼容旧调用：面板是否存在（无法读取时返回 null） */
+    fun hasSystemPanelNow(): Boolean? = probeSystemPanel()?.present
 
     /** 开启持续校准模式：此后每次唤出 Flyme 原生手势都会尝试识别 7 个系统图标 */
     fun start(onResult: ((Result) -> Unit)? = null) {
@@ -267,6 +273,9 @@ object ArcCalibrator {
             "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
 
         if (!manual) {
+            // 自动对齐只接受完整的 7 个系统图标：面板退场动画期间可能只剩 6 个节点，
+            // 短弧拟合会把圆心带偏、触发重绘甚至裁掉外环，因此不足 7 点不写回几何
+            if (fit.pointCount < 7) return
             // 自动对齐：几何与当前一致时不重复写盘/重绘，避免每次唤出手势都闪动
             val s = SettingsStore.get()
             val old = ArcLayout.defaultGeometry(s, screenW, screenH)
@@ -285,8 +294,6 @@ object ArcCalibrator {
                 }
                 return
             }
-            // 自动对齐只在节点足够多（>=5）时才允许改变几何，避免 4 个点的短弧拟合把参数带偏
-            if (fit.pointCount < 5) return
             // 系统面板刚出现时图标可能还在动画中：未稳定前要求连续两次拟合一致才写回
             val settled = now - panelShownAtMs >= 650L
             val pending = pendingAutoGeo
@@ -345,14 +352,17 @@ object ArcCalibrator {
                 "text=${n.text.take(24)}".take(maxLine)
         }
 
-    /** 无障碍窗口树：扫描所有非本应用窗口，逐窗口保留节点 */
-    private fun collectAccessibilityNodes(service: AccessibilityService): List<NodeSample> {
+    /** 无障碍窗口树：扫描非本应用窗口，逐窗口保留节点；onlySystemUi=true 时只扫描系统 UI/手势工具窗口 */
+    private fun collectAccessibilityNodes(
+        service: AccessibilityService, onlySystemUi: Boolean = false
+    ): List<NodeSample> {
         val out = ArrayList<NodeSample>()
         runCatching {
             service.windows?.forEach { w ->
-                val root = w.root ?: return@forEach
+                val root = runCatching { w.root }.getOrNull() ?: return@forEach
                 val pkg = root.packageName?.toString().orEmpty()
                 if (pkg == App.appContext.packageName) return@forEach
+                if (onlySystemUi && !isSystemUiPackage(pkg)) return@forEach
                 val perWindow = ArrayList<NodeSample>()
                 traverse(root, 0, pkg, perWindow)
                 out.addAll(perWindow)

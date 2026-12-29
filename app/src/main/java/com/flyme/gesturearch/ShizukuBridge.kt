@@ -102,7 +102,19 @@ object ShizukuBridge {
             if (!finished) runCatching { proc.destroy() }
             outThread.join(1_000)
             errThread.join(1_000)
-            val code = runCatching { proc.exitValue() }.getOrDefault(if (finished) -1 else -2)
+            val code = when {
+                !finished -> -2
+                else -> runCatching {
+                    // stdout 先于进程回收到达 EOF，此时 exitValue() 可能抛 IllegalThreadStateException，
+                    // 会把已成功执行的 input keyevent 等命令误判成 exit=-1；改用 waitFor() 取真实退出码
+                    if (proc.alive()) proc.waitFor() else proc.exitValue()
+                }.getOrElse {
+                    runCatching {
+                        Thread.sleep(30)
+                        proc.waitFor()
+                    }.getOrDefault(-1)
+                }
+            }
             ShellResult(code, out.toString("UTF-8").trim(), err.toString("UTF-8").trim())
         } catch (e: Exception) {
             runCatching { proc.destroy() }

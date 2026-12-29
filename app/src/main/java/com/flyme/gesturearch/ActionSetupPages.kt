@@ -464,6 +464,8 @@ object ActionSetupPages {
                 draft.smallWindow = smallSwitch.isChecked
                 if (draft.type == ActionType.NONE) {
                     Toast.makeText(activity, "请先选择要触发的事件", Toast.LENGTH_SHORT).show()
+                } else if (draft.type == ActionType.OTHER_LINK && draft.value.isBlank()) {
+                    Toast.makeText(activity, "请填写链接或 Intent URI", Toast.LENGTH_SHORT).show()
                 } else {
                     if (create && index >= list.size) list.add(draft)
                     else if (index < list.size) list[index] = draft

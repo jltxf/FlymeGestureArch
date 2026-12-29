@@ -15,17 +15,39 @@ object ActionExecutor {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun execute(context: Context, action: QuickAction) {
-        EventHub.log("动作", "INFO", "点击「${action.label}」(${action.type.name}) -> ${action.value}")
+        val settings = SettingsStore.get()
+        val runLog = settings.iconRunLog
+        if (runLog) {
+            EventHub.log("图标", "INFO",
+                "准备执行「${action.label}」（${action.type.name}）参数=${action.value.take(120)}")
+        }
+        val startMs = System.currentTimeMillis()
         Thread {
-            val settings = SettingsStore.get()
             if (settings.closeSystemGestureOnAction) {
                 val (w, h) = realScreenSize(context)
                 val msg = ShizukuBridge.closeFlymeGesture(settings.closeSystemGestureMethod, w, h)
                 EventHub.log("手势", "INFO", "点击后取消Flyme系统手势：$msg")
+                // Flyme 退出手势面板需要一点时间，紧接着注入的 HOME/最近任务等按键可能被吞掉
+                Thread.sleep(150)
             }
             val result = runAction(context, action)
+            val elapsed = System.currentTimeMillis() - startMs
             mainHandler.post {
-                if (result.isNotBlank()) {
+                if (runLog) {
+                    val failed = result.isBlank() && action.type == ActionType.NONE ||
+                        result.startsWith("执行失败") || result.startsWith("命令失败") ||
+                        result.startsWith("失败") || result.startsWith("找不到") ||
+                        result.startsWith("未填写") || result.startsWith("未获取") ||
+                        result.startsWith("无法解析") || result.startsWith("冻结失败") ||
+                        result.startsWith("按键失败") || result.startsWith("勿扰失败") ||
+                        result.startsWith("快捷方式失败")
+                    EventHub.log("图标",
+                        if (failed) "WARN" else "INFO",
+                        "「${action.label}」执行${if (failed) "失败" else "完成"}（${elapsed}ms）：" +
+                            result.ifBlank { "无动作（ActionType.NONE）" })
+                }
+                // Toast 提示默认关闭；结果始终写入「图标」运行日志，便于排查点击不可用
+                if (settings.actionToast && result.isNotBlank()) {
                     Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -98,7 +120,8 @@ object ActionExecutor {
                 ActionType.KEY_EVENT -> {
                     val key = arg.ifBlank { "4" }
                     val r = ShizukuBridge.execShell("input keyevent $key")
-                    if (r.exitCode == 0) "已发送按键 $key" else "按键失败：${r.stderr}"
+                    if (r.exitCode == 0) "已发送按键 $key"
+                    else "按键失败(exit=${r.exitCode})：${(r.stderr.ifBlank { r.stdout }).ifBlank { "无输出" }}"
                 }
                 ActionType.SEARCH -> {
                     val q = URLEncoder.encode(arg.ifBlank { a.label }, "UTF-8")
@@ -142,11 +165,16 @@ object ActionExecutor {
                     "屏幕搜索：$arg"
                 }
                 ActionType.OTHER_LINK -> {
+                    if (arg.isBlank()) return "未填写链接或 Intent URI（请在动作设置中填写）"
                     val intent = if (arg.contains("://")) Intent.parseUri(arg, Intent.URI_INTENT_SCHEME)
                     else Intent(Intent.ACTION_VIEW, Uri.parse(arg))
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                    "已打开链接"
+                    try {
+                        context.startActivity(intent)
+                        "已打开链接：${arg.take(80)}"
+                    } catch (e: android.content.ActivityNotFoundException) {
+                        "没有可处理该链接的应用：${arg.take(80)}"
+                    }
                 }
                 ActionType.OTHER_SHORTCUT -> {
                     if (arg.startsWith("am ") || arg.startsWith("cmd ")) {
@@ -182,15 +210,18 @@ object ActionExecutor {
                 }
                 ActionType.RECENT_APP -> {
                     val r = ShizukuBridge.execShell("input keyevent 187")
-                    if (r.exitCode == 0) "已打开最近任务" else "失败：${r.stderr}"
+                    if (r.exitCode == 0) "已打开最近任务"
+                    else "失败(exit=${r.exitCode})：${(r.stderr.ifBlank { r.stdout }).ifBlank { "无输出" }}"
                 }
                 ActionType.SCREENSHOT -> {
                     val r = ShizukuBridge.execShell("input keyevent 120")
-                    if (r.exitCode == 0) "已截图" else "失败：${r.stderr}"
+                    if (r.exitCode == 0) "已截图"
+                    else "失败(exit=${r.exitCode})：${(r.stderr.ifBlank { r.stdout }).ifBlank { "无输出" }}"
                 }
                 ActionType.LOCK_SCREEN -> {
                     val r = ShizukuBridge.execShell("input keyevent 26")
-                    if (r.exitCode == 0) "已锁屏" else "失败：${r.stderr}"
+                    if (r.exitCode == 0) "已锁屏"
+                    else "失败(exit=${r.exitCode})：${(r.stderr.ifBlank { r.stdout }).ifBlank { "无输出" }}"
                 }
                 ActionType.TEMP_DND -> {
                     val minutes = arg.toIntOrNull()?.coerceIn(1, 240) ?: 10
