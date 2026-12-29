@@ -7,6 +7,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -368,8 +369,9 @@ class MainActivity : Activity() {
             }
         )
         val row3 = row(this,
-            primaryButton(this, "开启应用列表权限（必需）") {
-                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            primaryButton(this, "开启读取应用列表（必需）") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")))
                 handler.postDelayed({ refreshStatus() }, 800L)
             },
             primaryButton(this, "开启无障碍（必需）") {
@@ -396,7 +398,7 @@ class MainActivity : Activity() {
 
         val a11yCard = card(this, "必需权限说明（应用列表 + 无障碍）")
         a11yCard.addView(label(this,
-            "• 应用列表权限（获取应用使用情况）：读取已安装应用列表，供轮盘组管理页选择应用图标，必须在系统设置中为本应用开启。\n" +
+            "• 读取应用列表权限（必需）：读取已安装应用列表，供轮盘组管理页选择应用图标；在手机管家 → 权限管理 → 应用权限 → 本应用中开启「读取应用列表」。本应用不使用「获取应用使用情况」权限。\n" +
             "• 无障碍服务（必需）：首次唤起系统手势校准时读取系统实际画出的图标数量与节点位置；横竖屏变化后重新采样；绘制轮盘组之前先确定运行态几何，绘制后不再重绘。\n" +
             "• 原生面板退出探测：轮盘显示期间每 220ms 检查原生图标节点弧，面板以任何方式消失（上滑取消、返回键、超时、点击原生按钮等）都同步收起轮盘；只读节点判断存在性，不修改运行态几何、不触发重绘。\n" +
             "• 原生按钮点击兜底收起、前台包名诊断、动作执行与读屏文本、Shell/uiautomator 节点兜底。\n" +
@@ -946,7 +948,7 @@ class MainActivity : Activity() {
         tv.text = buildString {
             append("Shizuku：$shizuku  |  日志：$readLogs\n")
             append("悬浮窗权限：${if (alertWindow) "已授予 ✓" else "未授予 ✗"}  |  ")
-            append("应用列表权限：${if (isUsageAccessEnabled(this@MainActivity)) "已授予 ✓" else "未授予 ✗（必需）"}\n")
+            append("读取应用列表：${if (isAppListPermissionEnabled(this@MainActivity)) "已授予 ✓" else "未授予 ✗（必需）"}\n")
             append("绘制通道：${OverlayController.currentChannel()}\n")
             append("无障碍（必需）：${if (isAccessibilityEnabled()) "已开启 ✓" else "未开启 ✗"}  |  ")
             append("日志监听：${if (LogcatMonitorService.isRunning) "运行中 ✓" else "未运行"}\n")

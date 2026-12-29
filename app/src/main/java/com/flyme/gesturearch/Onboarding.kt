@@ -2,14 +2,11 @@ package com.flyme.gesturearch
 
 import android.Manifest
 import android.app.Activity
-import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.os.Process
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -23,7 +20,7 @@ import kotlin.math.roundToInt
 
 /**
  * 首次打开 App 的权限引导 + 首次几何校准（强制流程）：
- * ① Shizuku 授权 → ② 悬浮窗权限 → ③ 应用列表权限（获取应用使用情况）→ ④ 无障碍（必需）
+ * ① Shizuku 授权 → ② 悬浮窗权限 → ③ 读取应用列表权限 → ④ 无障碍（必需）
  * → ⑤ 启动日志监听 → ⑥ 唤起 Flyme 原生手势，读取系统实际画出的图标数量与位置，记录运行态几何。
  *
  * 校准只写几何参数，不改变日志判定主链路。
@@ -90,12 +87,13 @@ object Onboarding {
         }
         steps.add(s2); box.addView(s2.card)
 
-        // ③ 应用列表权限（获取应用使用情况，必需）
-        val s3 = stepCard(activity, 3, "开启应用列表权限（获取应用使用情况，必需）",
-            "用于读取已安装应用列表并在轮盘组管理页选择应用图标；请在系统设置中为本应用打开「允许使用应用使用情况」。")
-        s3.action.text = "开启应用列表权限"
+        // ③ 读取应用列表权限（必需）
+        val s3 = stepCard(activity, 3, "开启「读取应用列表」权限（必需）",
+            "用于读取已安装应用列表并在轮盘组管理页选择应用图标；请在手机管家 → 权限管理 → 应用权限 → 本应用中打开「读取应用列表」。本应用不使用「获取应用使用情况」权限。")
+        s3.action.text = "开启读取应用列表"
         s3.action.setOnClickListener {
-            activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${activity.packageName}")))
             activity.window.decorView.postDelayed({ refresh() }, 800L)
         }
         s3.extra?.visibility = View.GONE
@@ -218,7 +216,7 @@ object Onboarding {
         if (activity.isFinishing || activity.isDestroyed) return
         val shizukuOk = ShizukuBridge.isPermissionGranted()
         val overlayOk = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(activity)
-        val usageOk = isUsageAccessEnabled(activity)
+        val usageOk = isAppListPermissionEnabled(activity)
         val a11yOk = isAccessibilityEnabled(activity)
         val monitorOk = LogcatMonitorService.isRunning
 
@@ -285,15 +283,8 @@ private fun isAccessibilityEnabled(context: Context): Boolean {
     return enabled.any { it.resolveInfo.serviceInfo.packageName == context.packageName }
 }
 
-/** 应用列表权限（Usage Access / android:get_usage_stats）是否已授予 */
-internal fun isUsageAccessEnabled(context: Context): Boolean {
-    val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-    return try {
-        appOps.checkOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName
-        ) == AppOpsManager.MODE_ALLOWED
-    } catch (_: Throwable) {
-        false
-    }
-}
+/** 读取应用列表权限是否已授予：以实际能否读到已安装应用列表为准（不使用获取应用使用情况权限） */
+internal fun isAppListPermissionEnabled(context: Context): Boolean = runCatching {
+    context.packageManager.getInstalledApplications(0).size > 3
+}.getOrDefault(false)
 

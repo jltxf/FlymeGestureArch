@@ -8,11 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 读取已安装应用列表（Android 11+ 软件包可见性；Flyme 等 ROM 另有「读取应用列表」权限开关） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <!-- 应用列表权限（获取应用使用情况），由引导页跳转到系统设置授权 -->
-    <uses-permission
-        android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
 
     <application
         android:name=".App"

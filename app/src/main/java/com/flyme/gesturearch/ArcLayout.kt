@@ -132,7 +132,7 @@ object ArcLayout {
      * - 第 2 列 = Flyme 系统手势绘制的 7 个图标，半径 nativeRadius、角度步长 systemStep；
      * - 第 3 列 = 系统弧内侧一列，固定 3 个（对齐系统第 2/4/6 个图标的射线）；
      * - 第 1 列 = 系统弧外侧一列，首环固定 7 个（与系统 7 条射线完全相同，径向一一对齐）；
-     *   超过 7 个自动扩到下一环，容量固定 9、11、13…，直到整环超出屏幕安全区才停止。
+     *   超过 7 个自动扩到下一环，容量按屏幕安全区尽可能递增（9/8、11/10…），直到放不下比上一环更多的图标才停止。
      * 所有环以「系统第 4 个图标」的射线为对称基点向两侧展开。
      */
     private fun buildRingPlan(
@@ -173,8 +173,24 @@ object ArcLayout {
             mid + (k - (INNER_COLUMN_SLOTS - 1) / 2f) * (2f * sysStep)
         }
 
-        // 第 1 列：首环与系统图标数一一对应；外扩环容量每次 +2 严格递增，
-        // 若整环放不进屏幕则以 -2 递减容量重试；某环放不下比上一环更多的图标时停止外扩。
+        // 该半径下安全区内的连续角度窗口中心：横屏底角弧外扩后 mid 射线可能越界，
+        // 此时把外扩环居中到安全区窗口，保证「第一列满了自动外扩」在横竖屏都成立。
+        fun safeAngleCenter(radius: Float): Float? {
+            var lo: Float? = null
+            var hi: Float? = null
+            var a = -90f
+            while (a <= 0f) {
+                if (inSafe(radius, a)) {
+                    if (lo == null) lo = a
+                    hi = a
+                }
+                a += 0.5f
+            }
+            return if (lo != null && hi != null) (lo!! + hi!!) / 2f else null
+        }
+
+        // 第 1 列：首环与系统图标数一一对应；外扩环优先按系统中心射线对称展开并尽量递增容量，
+        // 放不下时先逐点 -1 递减（支持 8/10/12… 偶数容量），仍越界则居中到该环安全角度窗口。
         val rings = ArrayList<Pair<Float, List<Float>>>()
         val maxRings = settings.outerMaxRings.coerceIn(1, 6)
         var prevCap = 0
@@ -188,15 +204,19 @@ object ArcLayout {
             }
             var cap = sysIcons + 2 * idx
             var chosen: List<Float>? = null
-            while (cap > prevCap) {
+            while (cap >= prevCap) {
                 val ratio = (ringGap / (2f * radius)).coerceIn(0f, 0.98f)
                 val step = Math.toDegrees(2.0 * asin(ratio.toDouble())).toFloat()
-                val angles = (0 until cap).map { k -> mid + (k - (cap - 1) / 2f) * step }
-                if (angles.all { inSafe(radius, it) }) {
-                    chosen = angles
-                    break
+                val centers = listOfNotNull(mid, safeAngleCenter(radius))
+                for (center in centers) {
+                    val angles = (0 until cap).map { k -> center + (k - (cap - 1) / 2f) * step }
+                    if (angles.all { inSafe(radius, it) }) {
+                        chosen = angles
+                        break
+                    }
                 }
-                cap -= 2
+                if (chosen != null) break
+                cap -= 1
             }
             if (chosen == null) break
             rings.add(radius to chosen)
@@ -242,7 +262,7 @@ object ArcLayout {
 
     /**
      * 各列实际可绘制槽位数：第 1 项 = 第 3 列（固定 3 个），
-     * 后续各项 = 第 1 列及其向外扩展的各环容量（首环 7 个、之后 9/11…，以系统第 4 个图标射线为轴对称）。
+     * 后续各项 = 第 1 列及其向外扩展的各环容量（首环 N 个、之后按屏幕安全区递增，以系统中间图标射线为轴对称）。
      */
     fun ringCapacities(settings: AppSettings, screenW: Int, screenH: Int, density: Float): List<Int> {
         val slots = ringSlots(settings, GestureSide.LEFT, screenW, screenH, density)
