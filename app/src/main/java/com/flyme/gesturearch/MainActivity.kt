@@ -538,7 +538,7 @@ class MainActivity : Activity() {
             if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）", 12f))
         base.addView(label(this,
             "三列同心圆以系统手势第 4 个图标所在射线为对齐基点：第 2 列为系统 7 个图标，第 1 列（外侧）首环 7 个与其径向一一对齐，超过 7 个扩到 9、11… 的下一环，第 3 列（内侧）固定 3 个；" +
-                "两列相对系统弧各偏移 ${s.dualArcGapRings} 倍系统图标间距。图标直径固定 ${ICON_DIAMETER_DP}dp。校准会实测系统 7 个图标并同时重算圆心、半径与角度。", 12f))
+                "第 1 / 3 列与系统图标至少保持 0.6 倍图标直径的边缘间隔（当前间距倍数 ${s.dualArcGapRings}，低于下限时按下限）。图标直径固定 ${ICON_DIAMETER_DP}dp。校准会实测系统 7 个图标并同时重算圆心、半径与角度。", 12f))
         base.addView(seekRow(this, "按钮数量", s.buttonCount, 1, 8, " 个") {
             s.buttonCount = it; SettingsStore.save()
         })
@@ -597,7 +597,7 @@ class MainActivity : Activity() {
             base.addView(seekRow(this, "第 1 列最多外扩环数（首环 7 个，铺满扩到 9 个的下一环）", s.outerMaxRings, 1, 6, " 环") {
                 s.outerMaxRings = it; SettingsStore.save()
             })
-            base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距）",
+            base.addView(seekRow(this, "第 1 / 3 列相对系统图标弧间距（1.0 = 系统相邻图标间距，下限 0.6 图标边缘间隔）",
                 (s.dualArcGapRings * 10).roundToInt(), 4, 30, " 格") {
                 s.dualArcGapRings = it / 10f; SettingsStore.save()
             })

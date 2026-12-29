@@ -52,6 +52,12 @@ object ArcLayout {
     /** 第 3 列（内侧环）固定只放 3 个图标 */
     private const val INNER_COLUMN_SLOTS = 3
 
+    /**
+     * 辅助列与系统手势图标（第 2 列）边缘之间的最小间隔：至少 0.6 倍轮盘组图标直径。
+     * 换算成中心距系数 = 1 + 0.6 = 1.6 倍图标直径，避免轮盘紧贴系统图标难以分辨与点按。
+     */
+    private const val RING_EDGE_GAP_ICON_FACTOR = 0.6f
+
     /** 原生系统图标弧半径（Tasker 标定 + 用户径向微调） */
     private fun nativeRadius(settings: AppSettings, radius: Float, density: Float): Float =
         max(80f * density, radius + settings.arcOffsetDp * density)
@@ -110,10 +116,11 @@ object ArcLayout {
         val sysStep = span / (SYSTEM_ICON_COUNT - 1)
         val mid = (geo.startAngle + geo.endAngle) / 2f
         val iconPx = ICON_DIAMETER_DP * density
-        // 系统 7 图标实际弦长，作为相邻列（环间距）与同环最小弦长的基准；同时保证不重叠
+        // 系统 7 图标实际弦长，作为相邻列（环间距）与同环最小弦长的基准；
+        // 同时任何情况下中心距都不小于「图标直径 + 0.6 倍图标直径」，即边缘至少留 0.6 个图标间隔。
         val sysChord = 2f * native * sin(Math.toRadians((sysStep / 2f).toDouble())).toFloat()
         val gapMul = settings.dualArcGapRings.coerceIn(0.4f, 3f)
-        val minGap = iconPx * 1.08f
+        val minGap = iconPx * (1f + RING_EDGE_GAP_ICON_FACTOR)
         val ringGap = maxOf(maxOf(sysChord, iconPx * 1.12f) * gapMul, minGap)
         val half = iconPx / 2f
         val margin = 2f * density

@@ -114,7 +114,7 @@ data class AppSettings(
     var smallWindowMode: Int = 11,                 // Flyme 私有小窗模式；11 被拒时回退标准 freeform=5
     var plusMode: Boolean = true,                  // 轮盘组模式（在管理页逐步添加图标）
     var outerMaxRings: Int = 4,                    // 第 1 列最多外扩环数：7 → 9 → 11…
-    var dualArcGapRings: Float = 1.0f,             // 第 1/3 列相对系统图标弧的间距倍数（1.0 = 系统相邻图标弦长）
+    var dualArcGapRings: Float = 1.0f,             // 第 1/3 列相对系统图标弧的间距倍数（1.0 = 系统相邻图标弦长，下限为图标直径+0.6倍边缘间隔）
     var outerGapDp: Float = 10f,                   // GestureEVO itemWarpOffset=10dp（保留兼容旧配置）
     var calibrated: Boolean = false,               // 是否已完成首次自动微调
     var calibratedAtMs: Long = 0L,                 // 最近一次校准时间
