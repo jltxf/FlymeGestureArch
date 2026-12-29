@@ -201,13 +201,22 @@ object ArcCalibrator {
             abs(geo.radius - old.radius) > 4f ||
             abs(geo.startAngle - old.startAngle) > 0.6f ||
             abs(geo.endAngle - old.endAngle) > 0.6f
-        // 圆心 X / 半径按短边归一化：竖屏短边=宽、横屏短边=高，校准结果横竖屏可复用
+        // 竖屏底角弧与横屏侧边弧几何不同，分别保存归一化参数，避免互相覆盖
         val base = ArcLayout.baseSize(screenW, screenH)
-        s.arcCenterXRatio = geo.cx / base
-        s.arcCenterYRatio = geo.cy / screenH
-        s.arcRadiusRatio = geo.radius / base
-        s.arcStartAngle = geo.startAngle
-        s.arcEndAngle = geo.endAngle
+        if (ArcLayout.isLandscape(screenW, screenH)) {
+            s.landscapeCalibrated = true
+            s.landscapeArcCenterXRatio = geo.cx / base
+            s.landscapeArcCenterYRatio = geo.cy / screenH
+            s.landscapeArcRadiusRatio = geo.radius / base
+            s.landscapeArcStartAngle = geo.startAngle
+            s.landscapeArcEndAngle = geo.endAngle
+        } else {
+            s.arcCenterXRatio = geo.cx / base
+            s.arcCenterYRatio = geo.cy / screenH
+            s.arcRadiusRatio = geo.radius / base
+            s.arcStartAngle = geo.startAngle
+            s.arcEndAngle = geo.endAngle
+        }
         s.arcOffsetDp = 0f
         s.calibrated = true
         s.calibratedAtMs = System.currentTimeMillis()
@@ -456,10 +465,12 @@ object ArcCalibrator {
         if (nodes.isEmpty()) return emptyList()
         val minPx = 24f * density
         val maxPx = 72f * density
+        // 竖屏图标只在下半屏底角弧；横屏图标沿左右侧边竖向分布，需放宽纵向范围
+        val yMinRatio = if (ArcLayout.isLandscape(screenW, screenH)) 0.05f else 0.35f
         val iconSized = nodes.filter { n ->
             n.w in minPx..maxPx && n.h in minPx..maxPx &&
                 n.w / n.h in 0.62f..1.6f &&
-                n.center.y >= screenH * 0.35f && n.center.y <= screenH * 1.01f &&
+                n.center.y >= screenH * yMinRatio && n.center.y <= screenH * 1.01f &&
                 n.center.x >= -20f && n.center.x <= screenW + 20f
         }
         if (iconSized.size < 4) return emptyList()

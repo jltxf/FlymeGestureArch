@@ -474,6 +474,14 @@ object GestureCoordinator {
             m.contains("[-1]") && m.contains("action_down")) {
             return MatchKind.SIDE
         }
+        // 横屏左侧滑出时 BottomPressDetect 不发 [-1]，而是 WindowModeGestureListener
+        // 发 pre trigger behavior = [0]（client=com.flyme.systemuitools），随后紧跟 STOP 广播
+        if (t.contains("windowmodegesturelistener") &&
+            m.contains("notifygesturepretriggerbefore") &&
+            m.contains("pre trigger behavior = [0]") &&
+            m.contains("action_down")) {
+            return MatchKind.SIDE
+        }
         // 排除本应用通过 am broadcast 自行发出的广播（from shell），避免自触发显示；
         // 只接受系统广播相关 Tag，避免 FlymeSceneRecognitionService / ContentCapture / OkHttp
         // 等转述旧日志文本被误判成真实广播

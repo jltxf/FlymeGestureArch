@@ -67,27 +67,36 @@ object ArcLayout {
      * 「逐点安全区判定」把首环 7 个槽位砍到只剩 1 个（实机日志：第 1 列 1/4）。
      * 参数不合理时回退到 Tasker 六点标定的默认拱形，保证三列同心圆始终成立。
      */
+    /** 横屏：原生手势弧在屏幕左右边缘竖向排列，圆心位于侧边中部（左侧坐标系） */
+    fun isLandscape(screenW: Int, screenH: Int): Boolean = screenW > screenH
+
     /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内 */
     fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
         val base = baseSize(screenW, screenH)
         val span = geo.endAngle - geo.startAngle
         val spanOk = span in 40f..125f
-        val centerOk = geo.cx in (-0.55f * base)..(0.30f * base) &&
+        val centerOk = if (isLandscape(screenW, screenH)) {
+            geo.cx in (-0.70f * base)..(0.40f * base) &&
+                geo.cy in (0.15f * screenH)..(0.85f * screenH)
+        } else {
+            geo.cx in (-0.55f * base)..(0.30f * base) &&
                 geo.cy in (0.60f * screenH)..(1.30f * screenH)
-        val radiusOk = geo.radius in (0.35f * base)..(1.00f * base)
+        }
+        val radiusOk = geo.radius in (0.30f * base)..(1.10f * base)
         return spanOk && centerOk && radiusOk
     }
 
     private fun resolvedGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
         val geo = defaultGeometry(settings, screenW, screenH)
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
-        return ArcGeometry(
-            cx = 0f,
-            cy = screenH.toFloat(),
-            radius = baseSize(screenW, screenH) * 0.62f,
-            startAngle = -81f,
-            endAngle = -9f
-        )
+        val base = baseSize(screenW, screenH)
+        return if (isLandscape(screenW, screenH)) {
+            ArcGeometry(cx = -0.15f * base, cy = 0.5f * screenH,
+                radius = 0.62f * base, startAngle = -30f, endAngle = 30f)
+        } else {
+            ArcGeometry(cx = 0f, cy = screenH.toFloat(),
+                radius = 0.62f * base, startAngle = -81f, endAngle = -9f)
+        }
     }
 
     private data class RingPlan(
@@ -327,9 +336,16 @@ object ArcLayout {
         if (inliers.size < 4) return null to "剔除离群后点数不足(${inliers.size})"
         val (cx, cy, radius) = fit
         val base = baseSize(screenW, screenH)
-        if (cx !in (-0.55f * base)..(0.30f * base)) return null to "圆心X越界(${cx.roundToInt()})"
-        if (cy !in (0.60f * screenH)..(1.30f * screenH)) return null to "圆心Y越界(${cy.roundToInt()})"
-        if (radius !in (0.35f * base)..(1.00f * base)) return null to "半径越界(${radius.roundToInt()})"
+        val landscape = isLandscape(screenW, screenH)
+        if (cx !in (if (landscape) -0.70f else -0.55f) * base..(if (landscape) 0.40f else 0.30f) * base) {
+            return null to "圆心X越界(${cx.roundToInt()})"
+        }
+        if (cy !in (if (landscape) 0.15f else 0.60f) * screenH..(if (landscape) 0.85f else 1.30f) * screenH) {
+            return null to "圆心Y越界(${cy.roundToInt()})"
+        }
+        if (radius !in (if (landscape) 0.30f else 0.35f) * base..(if (landscape) 1.10f else 1.00f) * base) {
+            return null to "半径越界(${radius.roundToInt()})"
+        }
         val residualPx = inliers.maxOf { p ->
             abs(kotlin.math.hypot((p.x - cx).toDouble(), (p.y - cy).toDouble()) - radius).toFloat()
         }
@@ -337,7 +353,8 @@ object ArcLayout {
         val angles = inliers.map {
             Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
         }.sorted()
-        if (angles.first() < -110f || angles.last() > 25f) {
+        if (if (landscape) angles.first() < -85f || angles.last() > 85f
+            else angles.first() < -110f || angles.last() > 25f) {
             return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
         }
         val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
@@ -411,8 +428,18 @@ object ArcLayout {
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
-        // 横屏时短边为屏幕高度：圆心 X 与半径按短边缩放，圆心 Y 仍按高度比例（=底部）
         val base = baseSize(screenW, screenH)
+        // 横屏系统手势弧在左右边缘竖向排列，独立校准；未校准时使用横屏默认几何，
+        // 不再套用竖屏「圆心=底边、角度 -81°~-9°」参数（否则轮盘会斜跨到屏幕中间）
+        if (isLandscape(screenW, screenH)) {
+            return ArcGeometry(
+                cx = base * settings.landscapeArcCenterXRatio,
+                cy = screenH * settings.landscapeArcCenterYRatio,
+                radius = base * settings.landscapeArcRadiusRatio,
+                startAngle = settings.landscapeArcStartAngle,
+                endAngle = settings.landscapeArcEndAngle
+            )
+        }
         return ArcGeometry(
             cx = base * settings.arcCenterXRatio,
             cy = screenH * settings.arcCenterYRatio,
