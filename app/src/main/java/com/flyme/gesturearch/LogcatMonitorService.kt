@@ -143,14 +143,6 @@ class LogcatMonitorService : Service() {
                             lastRawLogMs = now
                             EventHub.log("logcat", "RAW", "[$tag] ${message.take(240)}")
                         }
-                        // 抬手触发系统手势后给面板退出监测一次补充探测机会（不作为直接退出信号）
-                        if (tag.contains("WindowModeGestureListener") &&
-                            message.contains("notifyGestureTriggered") &&
-                            message.contains("supportGesture = [6]") &&
-                            message.contains("ACTION_UP")
-                        ) {
-                            GestureCoordinator.onGestureTriggered()
-                        }
                     }
                     EventHub.log("logcat", "WARN", "logcat 输出已结束（共 $totalLines 行），准备重连")
                 } catch (e: Exception) {

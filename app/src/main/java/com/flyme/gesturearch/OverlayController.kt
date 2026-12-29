@@ -194,6 +194,9 @@ object OverlayController {
         settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float,
         fallbackActions: List<QuickAction>, detectedCenters: List<PointF>?
     ): List<RenderItem> {
+        // 每次绘制轮盘时先按最近采样的系统手势图标节点实时计算圆心/半径/弧度，
+        // 再由 ArcLayout 按既定间隔推导列一/列三/扩张环，横竖屏与不同屏幕比例共用同一套算法
+        ArcCalibrator.syncFromCache(screenW, screenH, density)
         if (!settings.plusMode) {
             val enabled = fallbackActions.filter { it.enabled }.take(settings.buttonCount)
             val positions = ArcLayout.computePositions(

@@ -39,6 +39,13 @@ object ArcLayout {
         val actionIndex: Int
     )
 
+    /**
+     * 每次唤出系统手势时从「系统图标节点」实时拟合出的弧几何（统一为左侧坐标系）。
+     * 只在本次手势面板存活期间有效，面板退出后清空；竖屏/横屏、任意屏幕比例均按实测值计算，
+     * 不再把一套方向的校准结果套用到另一方向，也不依赖持久化的旧机型参数。
+     */
+    @Volatile var liveGeometry: ArcGeometry? = null
+
     /** 系统手势绘制的图标是 7 个，其中第 4 个正好在弧的中点，是所有同心环的对齐基点 */
     private const val SYSTEM_ICON_COUNT = 7
 
@@ -67,37 +74,44 @@ object ArcLayout {
      * 「逐点安全区判定」把首环 7 个槽位砍到只剩 1 个（实机日志：第 1 列 1/4）。
      * 参数不合理时回退到 Tasker 六点标定的默认拱形，保证三列同心圆始终成立。
      */
-    /** 横屏：原生手势弧在屏幕左右边缘竖向排列，圆心位于侧边中部（左侧坐标系） */
+    /** 横屏是否为侧边竖向弧（横屏时系统 7 图标沿屏幕左右侧边展开） */
     fun isLandscape(screenW: Int, screenH: Int): Boolean = screenW > screenH
 
-    /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内 */
+    /** 判断一组圆心/半径/角度是否在 Flyme 原生手势弧的合理范围内（横竖屏分别校验） */
     fun isReasonableGeometry(geo: ArcGeometry, screenW: Int, screenH: Int): Boolean {
         val base = baseSize(screenW, screenH)
         val span = geo.endAngle - geo.startAngle
         val spanOk = span in 40f..125f
         val centerOk = if (isLandscape(screenW, screenH)) {
-            geo.cx in (-0.45f * base)..(0.15f * base) &&
-                geo.cy in (0.35f * screenH)..(0.65f * screenH)
+            geo.cx in (-0.45f * base)..(0.25f * base) &&
+                geo.cy in (0.20f * screenH)..(0.80f * screenH)
         } else {
             geo.cx in (-0.55f * base)..(0.30f * base) &&
                 geo.cy in (0.60f * screenH)..(1.30f * screenH)
         }
-        val radiusOk = if (isLandscape(screenW, screenH))
-            geo.radius in (0.60f * base)..(0.95f * base)
-        else geo.radius in (0.35f * base)..(1.00f * base)
+        val radiusOk = geo.radius in (0.35f * base)..(1.15f * base)
         return spanOk && centerOk && radiusOk
     }
 
+    /**
+     * 当前绘制应使用的系统弧几何：
+     * 1) 优先使用本次手势实时拟合的 liveGeometry（每次绘制前由 ArcCalibrator 更新）；
+     * 2) 无可信实测值时回退到默认几何（仅作无障碍节点不可用时的兜底）。
+     */
     private fun resolvedGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
+        liveGeometry?.let { if (isReasonableGeometry(it, screenW, screenH)) return it }
         val geo = defaultGeometry(settings, screenW, screenH)
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
+        return fallbackGeometry(screenW, screenH)
+    }
+
+    /** 无障碍节点不可用时的兜底几何：竖屏沿用 Tasker 标定，横屏用侧边弧实测比例 */
+    private fun fallbackGeometry(screenW: Int, screenH: Int): ArcGeometry {
         val base = baseSize(screenW, screenH)
         return if (isLandscape(screenW, screenH)) {
-            ArcGeometry(cx = -0.152f * base, cy = 0.502f * screenH,
-                radius = 0.786f * base, startAngle = -30f, endAngle = 30f)
+            ArcGeometry(-0.152f * base, 0.502f * screenH, 0.786f * base, -30f, 30f)
         } else {
-            ArcGeometry(cx = 0f, cy = screenH.toFloat(),
-                radius = 0.62f * base, startAngle = -81f, endAngle = -9f)
+            ArcGeometry(0f, screenH.toFloat(), 0.62f * base, -81f, -9f)
         }
     }
 
@@ -339,15 +353,13 @@ object ArcLayout {
         val (cx, cy, radius) = fit
         val base = baseSize(screenW, screenH)
         val landscape = isLandscape(screenW, screenH)
-        if (cx !in (if (landscape) -0.45f else -0.55f) * base..(if (landscape) 0.15f else 0.30f) * base) {
+        if (cx !in (if (landscape) -0.45f else -0.55f) * base..(if (landscape) 0.25f else 0.30f) * base) {
             return null to "圆心X越界(${cx.roundToInt()})"
         }
-        if (cy !in (if (landscape) 0.35f else 0.60f) * screenH..(if (landscape) 0.65f else 1.30f) * screenH) {
+        if (cy !in (if (landscape) 0.20f else 0.60f) * screenH..(if (landscape) 0.80f else 1.30f) * screenH) {
             return null to "圆心Y越界(${cy.roundToInt()})"
         }
-        if (radius !in (if (landscape) 0.60f else 0.35f) * base..(if (landscape) 0.95f else 1.00f) * base) {
-            return null to "半径越界(${radius.roundToInt()})"
-        }
+        if (radius !in (0.35f * base)..(1.15f * base)) return null to "半径越界(${radius.roundToInt()})"
         val residualPx = inliers.maxOf { p ->
             abs(kotlin.math.hypot((p.x - cx).toDouble(), (p.y - cy).toDouble()) - radius).toFloat()
         }
@@ -355,15 +367,13 @@ object ArcLayout {
         val angles = inliers.map {
             Math.toDegrees(atan2Safe(it.y - cy, it.x - cx)).toFloat()
         }.sorted()
-        if (if (landscape) angles.first() < -55f || angles.last() > 55f
+        if (if (landscape) angles.first() < -75f || angles.last() > 75f
             else angles.first() < -110f || angles.last() > 25f) {
             return null to "角度越界(${angles.first().roundToInt()}°~${angles.last().roundToInt()}°)"
         }
         val slotFit = fitSevenSlots(angles) ?: return null to "7槽等距拟合不通过"
         val (a0, step, slotResidual) = slotFit
-        if (step !in (if (landscape) 8f else 6f)..(if (landscape) 14f else 22f)) {
-            return null to "步长异常(${step}°)"
-        }
+        if (step !in 6f..(if (landscape) 20f else 22f)) return null to "步长异常(${step}°)"
         val end = a0 + (SYSTEM_ICON_COUNT - 1) * step
         val geo = ArcGeometry(cx, cy, radius, a0, end)
         if (!isReasonableGeometry(geo, screenW, screenH)) return null to "几何超出合理范围"
@@ -421,29 +431,22 @@ object ArcLayout {
         return b
     }
 
-    /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与校准参数 */
+    /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与本次实测几何 */
     fun describeGeometry(settings: AppSettings, screenW: Int, screenH: Int, density: Float): String {
-        val geo = resolvedGeometry(settings, screenW, screenH)
+        val live = liveGeometry?.let { if (isReasonableGeometry(it, screenW, screenH)) it else null }
+        val geo = live ?: resolvedGeometry(settings, screenW, screenH)
         val caps = ringCapacities(settings, screenW, screenH, density)
         return "屏幕 ${screenW}x${screenH} density=$density " +
+                "几何来源=${if (live != null) "本次实测" else "默认兜底"} " +
                 "圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) 半径${geo.radius.roundToInt()} " +
                 "角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° " +
                 "容量(第3列+第1列各环)=${caps.joinToString("+")}"
     }
 
     fun defaultGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
+        // 横屏时短边为屏幕高度：兜底按侧边弧实测比例，圆心 X 与半径按短边缩放
+        if (isLandscape(screenW, screenH)) return fallbackGeometry(screenW, screenH)
         val base = baseSize(screenW, screenH)
-        // 横屏系统手势弧在左右边缘竖向排列，独立校准；未校准时使用横屏默认几何，
-        // 不再套用竖屏「圆心=底边、角度 -81°~-9°」参数（否则轮盘会斜跨到屏幕中间）
-        if (isLandscape(screenW, screenH)) {
-            return ArcGeometry(
-                cx = base * settings.landscapeArcCenterXRatio,
-                cy = screenH * settings.landscapeArcCenterYRatio,
-                radius = base * settings.landscapeArcRadiusRatio,
-                startAngle = settings.landscapeArcStartAngle,
-                endAngle = settings.landscapeArcEndAngle
-            )
-        }
         return ArcGeometry(
             cx = base * settings.arcCenterXRatio,
             cy = screenH * settings.arcCenterYRatio,

@@ -22,9 +22,10 @@ import kotlin.math.sqrt
 object ArcCalibrator {
     data class Result(val ok: Boolean, val message: String, val pointCount: Int = 0)
 
-    /** 原生手势面板探测结果：系统 UI 窗口节点数、图标簇数量、最大簇点数与是否符合系统 7 图标弧 */
+    /** 原生手势面板探测结果：窗口节点数、图标簇数量、最大簇点数与实测系统弧几何 */
     data class PanelProbe(
-        val nodes: Int, val clusters: Int, val maxCluster: Int, val arcLike: Boolean = false
+        val nodes: Int, val clusters: Int, val maxCluster: Int, val arcLike: Boolean = false,
+        val fit: ArcLayout.SystemArcFit? = null
     ) {
         /**
          * 只按簇点数判断不够：面板退出后系统窗口仍会出现其他成组同尺寸节点
@@ -58,6 +59,11 @@ object ArcCalibrator {
     @Volatile private var lastStatus = "尚未开启校准"
     private var callback: ((Result) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
+    /** 最近一次后台采样的窗口节点快照：让每次绘制轮盘时能零阻塞读取实时系统弧 */
+    @Volatile private var cachedNodes: List<NodeSample> = emptyList()
+    @Volatile private var cachedAtMs = 0L
+    @Volatile private var cachedScreen = 0 to 0
+    @Volatile private var lastBgSampleMs = 0L
 
     val isPending: Boolean get() = armed
     val statusText: String get() = lastStatus
@@ -73,9 +79,41 @@ object ArcCalibrator {
     fun hasAccessibilityService(): Boolean = currentService != null
 
     /**
-     * 探测当前无障碍窗口树中是否仍有 Flyme 原生手势面板（至少 4 个同尺寸系统图标节点）。
-     * 只扫描 systemui / systemuitools 窗口，避免遍历前台应用整棵节点树导致耗时或被阻塞。
-     * 返回 null 表示无障碍服务未连接/无法读取，调用方不应据此判为“已消失”。
+     * 从候选簇中选出最可信的系统 7 图标弧：逐簇做圆心/半径/角度/7 槽等距校验，
+     * 横屏侧边弧与竖屏底角弧由 ArcLayout.fitSystemArcDetailed 按方向分别校验。
+     */
+    private fun bestFit(
+        clusters: List<List<PointF>>, sw: Int, sh: Int, minPoints: Int = 7
+    ): ArcLayout.SystemArcFit? =
+        clusters.mapNotNull { ArcLayout.fitSystemArc(it, sw, sh) }
+            .filter { it.pointCount >= minPoints }
+            .sortedWith(compareByDescending<ArcLayout.SystemArcFit> { it.pointCount }
+                .thenBy { it.maxResidualPx }).firstOrNull()
+
+    private fun rememberNodes(nodes: List<NodeSample>, sw: Int, sh: Int) {
+        cachedNodes = nodes
+        cachedAtMs = System.currentTimeMillis()
+        cachedScreen = sw to sh
+    }
+
+    /**
+     * 每次绘制轮盘前调用：用最近一次后台采样的窗口节点快照实时计算系统弧，
+     * 更新 ArcLayout.liveGeometry 供本次 drawRingPlan 推导列一/列三/扩张环半径与弧度。
+     * 纯内存计算、不阻塞主线程，缓存超过 700ms 或屏幕尺寸变化时视为失效。
+     */
+    fun syncFromCache(sw: Int, sh: Int, density: Float) {
+        val nodes = cachedNodes
+        if (nodes.isEmpty() || cachedScreen != sw to sh ||
+            System.currentTimeMillis() - cachedAtMs > 700L) return
+        val clusters = arcPointClusters(nodes, sw, sh, density)
+        val fit = bestFit(clusters, sw, sh) ?: return
+        ArcLayout.liveGeometry = fit.geometry
+    }
+
+    /**
+     * 探测当前无障碍窗口树中是否仍有 Flyme 原生手势面板，并同步刷新实测系统弧。
+     * 先扫 systemui / systemuitools 窗口；横屏等场景下节点可能挂在其他窗口，
+     * 未命中时再扫描全部窗口。返回 null 表示无障碍无法读取，调用方不应据此判为“已消失”。
      */
     fun probeSystemPanel(): PanelProbe? {
         val service = currentService ?: return null
@@ -83,16 +121,20 @@ object ArcCalibrator {
             val (sw, sh) = OverlayController.screenSize(App.appContext)
             if (sw <= 0 || sh <= 0) return null
             val density = App.appContext.resources.displayMetrics.density
-            // 横屏原生面板节点可能挂在其他窗口（不限 systemui），因此扫描全部窗口；
-            // 只有严格通过 6~7 点系统弧几何校验的簇才算面板存在，普通应用图标不会误判。
-            val nodes = collectAccessibilityNodes(service, onlySystemUi = false)
-            val clusters = if (nodes.size < 4) emptyList()
-                           else arcPointClusters(nodes, sw, sh, density, preferSystemUi = false)
-            val best = clusters.maxByOrNull { it.size }
-            val arcLike = clusters.any { pts ->
-                pts.size in 6..7 && ArcLayout.fitSystemArcDetailed(pts, sw, sh).first != null
+            val sysNodes = collectAccessibilityNodes(service, onlySystemUi = true)
+            var nodes = sysNodes
+            var clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+            var fit = bestFit(clusters, sw, sh, minPoints = 6)
+            if (fit == null) {
+                nodes = collectAccessibilityNodes(service, onlySystemUi = false)
+                clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
+                fit = bestFit(clusters, sw, sh, minPoints = 6)
             }
-            PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike)
+            rememberNodes(nodes, sw, sh)
+            if (fit != null && fit.pointCount >= 7) ArcLayout.liveGeometry = fit.geometry
+            val best = clusters.maxByOrNull { it.size }
+            val arcLike = best != null && best.size in 6..7 && fit != null && fit.pointCount in 6..7
+            PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike, fit)
         } catch (_: Throwable) {
             null
         }
@@ -135,12 +177,8 @@ object ArcCalibrator {
         panelShownAtMs = System.currentTimeMillis()
         pendingAutoGeo = null
         if (currentService == null && !armed) return
-        val (sw, sh) = OverlayController.screenSize(App.appContext)
-        val landscape = ArcLayout.isLandscape(sw, sh)
-        // 横屏系统手势面板存活时间较短，采样提前并加密，尽快贴合系统 7 图标弧
-        val delays = if (armed) longArrayOf(200L, 500L, 850L, 1_250L, 1_750L, 2_300L)
-                     else if (landscape) longArrayOf(100L, 240L, 420L, 680L, 1_000L, 1_500L)
-                     else longArrayOf(220L, 520L, 880L, 1_350L, 1_900L, 2_600L)
+        val delays = if (armed) longArrayOf(40L, 160L, 360L, 620L, 950L, 1_400L, 2_000L)
+                     else longArrayOf(30L, 90L, 180L, 320L, 520L, 800L, 1_200L, 1_800L)
         for (delay in delays) {
             mainHandler.postDelayed({
                 if (gen != samplingRun) return@postDelayed
@@ -152,15 +190,24 @@ object ArcCalibrator {
         }
     }
 
-    /** 无障碍服务收到窗口事件时调用（仅提供节点来源，不改变手势判定） */
+    /** 无障碍服务收到窗口事件时调用（提供节点来源并维持实时几何缓存，不改变手势判定） */
     fun onAccessibilityEvent(service: AccessibilityService, event: AccessibilityEvent?) {
         currentService = service
-        if (!armed || event == null) return
+        if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg == App.appContext.packageName) return
+        val now = System.currentTimeMillis()
+        // 非手动校准时也做低频后台采样，让每次绘制轮盘都能从最新窗口节点实时算出系统弧
+        if (!armed) {
+            if (now - lastBgSampleMs >= 220L && isSystemUiPackage(pkg)) {
+                lastBgSampleMs = now
+                attemptAsync(service, manual = false, scheduled = true)
+            }
+            return
+        }
         // 只在手势面板出现后的短窗口内做事件补充采样：
         // 校准开关可能长时间开启，若对任意窗口事件都去读节点，既浪费资源，也会和排程采样抢锁导致丢帧。
-        val sincePanel = System.currentTimeMillis() - panelShownAtMs
+        val sincePanel = now - panelShownAtMs
         if (panelShownAtMs <= 0L || sincePanel !in 0..4_000L) return
         attemptAsync(service, true)
     }
@@ -209,22 +256,13 @@ object ArcCalibrator {
             abs(geo.radius - old.radius) > 4f ||
             abs(geo.startAngle - old.startAngle) > 0.6f ||
             abs(geo.endAngle - old.endAngle) > 0.6f
-        // 竖屏底角弧与横屏侧边弧几何不同，分别保存归一化参数，避免互相覆盖
+        // 圆心 X / 半径按短边归一化：竖屏短边=宽、横屏短边=高，校准结果横竖屏可复用
         val base = ArcLayout.baseSize(screenW, screenH)
-        if (ArcLayout.isLandscape(screenW, screenH)) {
-            s.landscapeCalibrated = true
-            s.landscapeArcCenterXRatio = geo.cx / base
-            s.landscapeArcCenterYRatio = geo.cy / screenH
-            s.landscapeArcRadiusRatio = geo.radius / base
-            s.landscapeArcStartAngle = geo.startAngle
-            s.landscapeArcEndAngle = geo.endAngle
-        } else {
-            s.arcCenterXRatio = geo.cx / base
-            s.arcCenterYRatio = geo.cy / screenH
-            s.arcRadiusRatio = geo.radius / base
-            s.arcStartAngle = geo.startAngle
-            s.arcEndAngle = geo.endAngle
-        }
+        s.arcCenterXRatio = geo.cx / base
+        s.arcCenterYRatio = geo.cy / screenH
+        s.arcRadiusRatio = geo.radius / base
+        s.arcStartAngle = geo.startAngle
+        s.arcEndAngle = geo.endAngle
         s.arcOffsetDp = 0f
         s.calibrated = true
         s.calibratedAtMs = System.currentTimeMillis()
@@ -251,6 +289,7 @@ object ArcCalibrator {
                 source = "Shell uiautomator"
             }
         }
+        rememberNodes(nodes, screenW, screenH)
         val clusters = arcPointClusters(nodes, screenW, screenH, density)
         val fitResults = clusters.map { pts ->
             val (fit, reason) = ArcLayout.fitSystemArcDetailed(pts, screenW, screenH)
@@ -300,41 +339,15 @@ object ArcCalibrator {
             "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
 
         if (!manual) {
-            // 自动对齐只接受完整的 7 个系统图标：面板退场动画期间可能只剩 6 个节点，
-            // 短弧拟合会把圆心带偏、触发重绘甚至裁掉外环，因此不足 7 点不写回几何
+            // 每次唤出系统手势都实时计算并定位：由系统图标弧直接推出列一/列三/扩张环几何，
+            // 不写回持久化参数，避免横竖屏或换机型后旧校准值互相覆盖。
+            // 动画期间可能只剩 6 个节点，短弧拟合圆心易偏，因此自动定位要求完整 7 点。
             if (fit.pointCount < 7) return
-            // 自动对齐：几何与当前一致时不重复写盘/重绘，避免每次唤出手势都闪动
-            val s = SettingsStore.get()
-            val old = ArcLayout.defaultGeometry(s, screenW, screenH)
-            val changed = abs(geo.cx - old.cx) > 3f || abs(geo.cy - old.cy) > 3f ||
-                abs(geo.radius - old.radius) > 4f ||
-                abs(geo.startAngle - old.startAngle) > 0.6f ||
-                abs(geo.endAngle - old.endAngle) > 0.6f
-            if (!changed) {
-                pendingAutoGeo = null
-                if (!s.calibrated || s.calibratedNodeCount != fit.pointCount ||
-                    (ArcLayout.isLandscape(screenW, screenH) && !s.landscapeCalibrated)
-                ) {
-                    s.calibrated = true
-                    if (ArcLayout.isLandscape(screenW, screenH)) s.landscapeCalibrated = true
-                    s.calibratedAtMs = now
-                    s.calibratedNodeCount = fit.pointCount
-                    SettingsStore.save()
-                    EventHub.log("校准", "INFO", "自动对齐校验通过：$detail")
-                }
-                return
-            }
-            // 竖屏面板刚出现时图标可能还在动画中：未稳定前要求连续两次拟合一致才写回；
-            // 横屏面板存活短，7 点拟合已通过圆残差与 7 槽等距严格校验，直接写回避免来不及校准
-            val settled = now - panelShownAtMs >= 650L || ArcLayout.isLandscape(screenW, screenH)
             val pending = pendingAutoGeo
-            if (!settled && (pending == null || !geometryClose(pending, geo))) {
-                pendingAutoGeo = geo
-                return
-            }
-            pendingAutoGeo = null
-            applyGeometry(fit, screenW, screenH)
-            EventHub.log("校准", "INFO", "自动对齐：$detail；已按新几何重绘")
+            if (pending != null && geometryClose(pending, geo)) return
+            pendingAutoGeo = geo
+            ArcLayout.liveGeometry = geo
+            EventHub.log("校准", "INFO", "实时弧线定位：$detail；已按新几何重绘列一/列三/扩张环")
             OverlayController.refreshGeometry()
             return
         }
@@ -359,6 +372,14 @@ object ArcCalibrator {
             callback = null
         }
         EventHub.emit(calibrationEvent(false, fit.pointCount))
+    }
+
+    /** 原生面板收起时清空本次实时几何，避免残留到下一次不同方向/不同机型的绘制 */
+    fun clearLiveGeometry() {
+        ArcLayout.liveGeometry = null
+        pendingAutoGeo = null
+        cachedNodes = emptyList()
+        cachedAtMs = 0L
     }
 
     /** 一键抓取当前原生面板节点特征，用于定位 Flyme 真实按钮节点 */
@@ -472,23 +493,23 @@ object ArcCalibrator {
      * 旧实现因此只拿到 4 个点导致校准一直失败。这里返回整簇，由 fitSystemArc 按整体重心判断侧别。
      */
     private fun arcPointClusters(
-        nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float,
-        preferSystemUi: Boolean = true
+        nodes: List<NodeSample>, screenW: Int, screenH: Int, density: Float
     ): List<List<PointF>> {
         if (nodes.isEmpty()) return emptyList()
         val minPx = 24f * density
         val maxPx = 72f * density
-        // 竖屏图标只在下半屏底角弧；横屏图标沿左右侧边竖向分布，需放宽纵向范围
-        val yMinRatio = if (ArcLayout.isLandscape(screenW, screenH)) 0.05f else 0.35f
+        // 竖屏图标在下半屏底角弧；横屏图标沿左右侧边竖向分布，纵向范围需覆盖整个屏幕高度
+        val landscape = ArcLayout.isLandscape(screenW, screenH)
+        val yMinRatio = if (landscape) 0.02f else 0.35f
         val iconSized = nodes.filter { n ->
             n.w in minPx..maxPx && n.h in minPx..maxPx &&
                 n.w / n.h in 0.62f..1.6f &&
                 n.center.y >= screenH * yMinRatio && n.center.y <= screenH * 1.01f &&
-                n.center.x >= -20f && n.center.x <= screenW + 20f
+                n.center.x >= -40f && n.center.x <= screenW + 40f
         }
         if (iconSized.size < 4) return emptyList()
         val sysUi = iconSized.filter { isSystemUiPackage(it.pkg) }
-        val pool = if (preferSystemUi && sysUi.size >= 4) sysUi else iconSized
+        val pool = if (sysUi.size >= 4) sysUi else iconSized
         val clusters = ArrayList<List<PointF>>()
         val seen = HashSet<String>()
         for (seed in pool) {
@@ -510,6 +531,6 @@ object ArcCalibrator {
             val key = pts.joinToString(";") { "${it.x.roundToInt()},${it.y.roundToInt()}" }
             if (seen.add(key)) clusters.add(pts)
         }
-        return clusters.sortedByDescending { it.size }.take(if (preferSystemUi) 6 else 12)
+        return clusters.sortedByDescending { it.size }.take(6)
     }
 }
