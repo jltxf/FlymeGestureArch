@@ -98,7 +98,7 @@ object ArcCalibrator {
 
     /**
      * 每次绘制轮盘前调用：用最近一次后台采样的窗口节点快照实时计算系统弧，
-     * 更新 ArcLayout.liveGeometry 供本次 drawRingPlan 推导列一/列三/扩张环半径与弧度。
+     * 与 ArcMemory 记忆的弧度/圆心/半径对比——一致则沿用记忆，有变化才采用新几何并更新记忆。
      * 纯内存计算、不阻塞主线程，缓存超过 700ms 或屏幕尺寸变化时视为失效。
      */
     fun syncFromCache(sw: Int, sh: Int, density: Float) {
@@ -107,7 +107,9 @@ object ArcCalibrator {
             System.currentTimeMillis() - cachedAtMs > 700L) return
         val clusters = arcPointClusters(nodes, sw, sh, density)
         val fit = bestFit(clusters, sw, sh) ?: return
-        ArcLayout.liveGeometry = fit.geometry
+        val changed = ArcMemory.compareAndUpdate(fit.geometry, sw, sh)
+        ArcLayout.liveGeometry = if (changed) fit.geometry
+                                 else ArcMemory.remembered(sw, sh) ?: fit.geometry
     }
 
     /**
@@ -131,7 +133,12 @@ object ArcCalibrator {
                 fit = bestFit(clusters, sw, sh, minPoints = 6)
             }
             rememberNodes(nodes, sw, sh)
-            if (fit != null && fit.pointCount >= 7) ArcLayout.liveGeometry = fit.geometry
+            if (fit != null && fit.pointCount >= 7) {
+                val changed = ArcMemory.compareAndUpdate(fit.geometry, sw, sh)
+                ArcLayout.liveGeometry = if (changed) fit.geometry
+                                         else ArcMemory.remembered(sw, sh) ?: fit.geometry
+                if (changed) OverlayController.refreshGeometry()
+            }
             val best = clusters.maxByOrNull { it.size }
             val arcLike = best != null && best.size in 6..7 && fit != null && fit.pointCount in 6..7
             PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike, fit)
@@ -243,10 +250,6 @@ object ArcCalibrator {
         }.apply { isDaemon = true }.start()
     }
 
-    private fun geometryClose(a: ArcLayout.ArcGeometry, b: ArcLayout.ArcGeometry): Boolean =
-        abs(a.cx - b.cx) <= 6f && abs(a.cy - b.cy) <= 6f && abs(a.radius - b.radius) <= 8f &&
-            abs(a.startAngle - b.startAngle) <= 1.2f && abs(a.endAngle - b.endAngle) <= 1.2f
-
     /** 手势几何写回配置（左右侧共用同一套镜像几何），返回是否相对旧值有变化 */
     private fun applyGeometry(fit: ArcLayout.SystemArcFit, screenW: Int, screenH: Int): Boolean {
         val s = SettingsStore.get()
@@ -268,6 +271,7 @@ object ArcCalibrator {
         s.calibratedAtMs = System.currentTimeMillis()
         s.calibratedNodeCount = fit.pointCount
         SettingsStore.save()
+        ArcMemory.remember(geo, screenW, screenH)
         return changed
     }
 
@@ -339,22 +343,20 @@ object ArcCalibrator {
             "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
 
         if (!manual) {
-            // 每次唤出系统手势都实时计算并定位：由系统图标弧直接推出列一/列三/扩张环几何，
-            // 不写回持久化参数，避免横竖屏或换机型后旧校准值互相覆盖。
+            // 每次唤出系统手势都实时计算圆心/半径/弧度，并与 ArcMemory 记住的几何对比：
+            // 在容差内沿用原几何（不重绘、不闪烁）；确有变化才按新几何更新并原地微调图标位置。
             // 动画期间可能只剩 6 个节点，短弧拟合圆心易偏，因此自动定位要求完整 7 点。
             if (fit.pointCount < 7) return
             val pending = pendingAutoGeo
-            if (pending != null && geometryClose(pending, geo)) return
+            if (pending != null && ArcMemory.closeTo(pending, screenW, screenH)) return
+            val changed = ArcMemory.compareAndUpdate(geo, screenW, screenH)
             pendingAutoGeo = geo
-            ArcLayout.liveGeometry = geo
-            // 首次绘制已按「兜底几何」落位：若实测几何与兜底几乎一致，则保持当前绘制不重绘，
-            // 避免每次唤出手势都出现一次「先画在错位处、再跳回正确处」的闪烁。
-            val fallback = ArcLayout.defaultGeometry(SettingsStore.get(), screenW, screenH)
-            if (geometryClose(geo, fallback)) {
-                EventHub.log("校准", "INFO", "实时弧线定位：$detail；与兜底几何一致，保持当前绘制不重绘")
+            ArcLayout.liveGeometry = if (changed) geo else ArcMemory.remembered(screenW, screenH) ?: geo
+            if (!changed) {
+                EventHub.log("校准", "INFO", "实时弧线定位：$detail；与已记忆几何一致，沿用原来的不重绘")
                 return
             }
-            EventHub.log("校准", "INFO", "实时弧线定位：$detail；已按新几何重绘列一/列三/扩张环")
+            EventHub.log("校准", "INFO", "实时弧线定位：$detail；与记忆不一致，已按新几何更新列一/列三/扩张环")
             OverlayController.refreshGeometry()
             return
         }
@@ -509,7 +511,7 @@ object ArcCalibrator {
         val iconSized = nodes.filter { n ->
             n.w in minPx..maxPx && n.h in minPx..maxPx &&
                 n.w / n.h in 0.62f..1.6f &&
-                n.center.y >= screenH * 0.30f && n.center.y <= screenH * 1.01f &&
+                n.center.y >= screenH * 0.25f && n.center.y <= screenH * 1.01f &&
                 n.center.x >= -40f && n.center.x <= screenW + 40f
         }
         if (iconSized.size < 4) return emptyList()

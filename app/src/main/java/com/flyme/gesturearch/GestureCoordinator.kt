@@ -167,7 +167,7 @@ object GestureCoordinator {
                         return@post
                     }
                 }
-                // 不因 isShowing 瞬时为 false 终止轮询：自动对齐重绘会先 dismiss 再重建窗口，
+                // 不因 isShowing 瞬时为 false 终止轮询：几何更新会原地移动或重建窗口，
                 // 轮询链一旦在此 return，面板真正退出时就再也检测不到。轮盘真正收起时由 stopPanelWatch 停止
                 val nextDelay = if (panelSeen && !present) 90L else PANEL_WATCH_INTERVAL_MS
                 handler.postDelayed({ pollPanelWatch(gen) }, nextDelay)

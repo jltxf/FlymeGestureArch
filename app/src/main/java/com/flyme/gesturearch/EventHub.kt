@@ -28,11 +28,12 @@ object EventHub {
         }
     }
 
-    fun log(source: String, kind: String, text: String) {
+    @Synchronized fun log(source: String, kind: String, text: String) {
         if (!printEnabled) return
         val entry = LogEntry(source = source, kind = kind, text = text)
         while (logs.size >= 200) logs.pollFirst()
-        logs.addLast(entry)
+        // 使用 offerLast 而非 addLast：并发下队列短暂满时安全丢弃，不抛 IllegalStateException: Deque full
+        logs.offerLast(entry)
         emit(GestureEvent.LogLine(source, text, kind != "RAW"))
     }
 

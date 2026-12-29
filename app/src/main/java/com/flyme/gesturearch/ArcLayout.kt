@@ -42,9 +42,9 @@ object ArcLayout {
     )
 
     /**
-     * 每次唤出系统手势时从「系统图标节点」实时拟合出的弧几何（统一为左侧坐标系）。
-     * 只在本次手势面板存活期间有效，面板退出后清空；竖屏/横屏、任意屏幕比例均按实测值计算，
-     * 不再把一套方向的校准结果套用到另一方向，也不依赖持久化的旧机型参数。
+     * 本次绘制实际使用的系统弧几何（统一为左侧坐标系）：
+     * 优先取实时拟合结果，其次取 ArcMemory 记住的弧形/圆心/半径，保证每次唤出直接一次到位。
+     * 面板退出后清空本变量，但持久化记忆仍保留，供下一次绘制直接落位与对比。
      */
     @Volatile var liveGeometry: ArcGeometry? = null
 
@@ -96,11 +96,13 @@ object ArcLayout {
 
     /**
      * 当前绘制应使用的系统弧几何：
-     * 1) 优先使用本次手势实时拟合的 liveGeometry（每次绘制前由 ArcCalibrator 更新）；
-     * 2) 无可信实测值时回退到默认几何（仅作无障碍节点不可用时的兜底）。
+     * 1) 优先使用本次手势实时拟合 / 已记忆的 liveGeometry；
+     * 2) liveGeometry 为空时直接取 ArcMemory 记住的弧度/圆心/半径（避免用错位兜底先画一次）；
+     * 3) 首次使用且尚无记忆时回退到默认几何（仅作兜底）。
      */
     private fun resolvedGeometry(settings: AppSettings, screenW: Int, screenH: Int): ArcGeometry {
         liveGeometry?.let { if (isReasonableGeometry(it, screenW, screenH)) return it }
+        ArcMemory.remembered(screenW, screenH)?.let { if (isReasonableGeometry(it, screenW, screenH)) return it }
         val geo = defaultGeometry(settings, screenW, screenH)
         if (isReasonableGeometry(geo, screenW, screenH)) return geo
         return fallbackGeometry(screenW, screenH)
@@ -429,10 +431,16 @@ object ArcLayout {
     /** 显示槽位时的几何诊断摘要，写入运行日志便于核对真机密度与本次实测几何 */
     fun describeGeometry(settings: AppSettings, screenW: Int, screenH: Int, density: Float): String {
         val live = liveGeometry?.let { if (isReasonableGeometry(it, screenW, screenH)) it else null }
+        val remembered = ArcMemory.remembered(screenW, screenH)
         val geo = live ?: resolvedGeometry(settings, screenW, screenH)
         val caps = ringCapacities(settings, screenW, screenH, density)
+        val source = when {
+            live != null -> "本次实测"
+            remembered != null -> "已记忆几何"
+            else -> "默认兜底"
+        }
         return "屏幕 ${screenW}x${screenH} density=$density " +
-                "几何来源=${if (live != null) "本次实测" else "默认兜底"} " +
+                "几何来源=$source " +
                 "圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) 半径${geo.radius.roundToInt()} " +
                 "角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}° " +
                 "容量(第3列+第1列各环)=${caps.joinToString("+")}"

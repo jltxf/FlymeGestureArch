@@ -40,7 +40,10 @@ import kotlin.math.sqrt
  * 触摸直接落到下层 Flyme 原生手势面板，使其能正常响应「点击空白」。
  * 所有窗口操作统一在主线程同步执行，避免残留与闪烁。
  */
-private data class OverlayWindow(val view: View, val lp: WindowManager.LayoutParams)
+private class CenterHolder(var center: PointF)
+private data class OverlayWindow(
+    val view: View, val lp: WindowManager.LayoutParams, val centerHolder: CenterHolder
+)
 private data class RenderItem(val center: PointF, val action: QuickAction)
 
 object OverlayController {
@@ -130,6 +133,10 @@ object OverlayController {
         val (hostContext, wm, windowType) = host
         val (screenW, screenH) = screenSize(hostContext)
         val density = hostContext.resources.displayMetrics.density
+        // 首次绘制优先直接采用已记忆的弧度/圆心/半径，不再用错位兜底先画一次
+        if (ArcLayout.liveGeometry == null) {
+            ArcLayout.liveGeometry = ArcMemory.remembered(screenW, screenH)
+        }
         val items = buildRenderItems(settings, side, screenW, screenH, density, actions, detectedCenters)
         if (items.isEmpty()) return
         dismissInternal()
@@ -144,7 +151,8 @@ object OverlayController {
         // 先构建并添加全部窗口（先保持 INVISIBLE），全部成功后再统一显示，避免逐个窗口出现造成闪动
         val pending = ArrayList<OverlayWindow>()
         for (item in items) {
-            val btn = buildButtonView(hostContext, wm, windowType, item.center, item.action, diameter, labelH, settings)
+            val centerHolder = CenterHolder(item.center)
+            val btn = buildButtonView(hostContext, wm, windowType, centerHolder, item.action, diameter, labelH, settings)
             btn.visibility = View.INVISIBLE
             val lp = WindowManager.LayoutParams(
                 winW, winH, windowType,
@@ -159,7 +167,7 @@ object OverlayController {
             }
             val added = runCatching { wm.addView(btn, lp) }
             if (added.isSuccess) {
-                pending.add(OverlayWindow(btn, lp))
+                pending.add(OverlayWindow(btn, lp, centerHolder))
             } else {
                 EventHub.log("悬浮窗", "ERROR", "添加增强按钮失败：${added.exceptionOrNull()?.message}")
                 pending.forEach { runCatching { wm.removeViewImmediate(it.view) } }
@@ -230,12 +238,31 @@ object OverlayController {
         }
     }
 
-    /** 几何参数自动更新后，已显示的增强按钮立即按新圆心/半径/角度重绘（不改变显隐状态机）。
-     *  重绘不重放入场动画，避免「先错位、再闪跳回正确处」的可见闪烁。 */
+    /** 几何参数确有变化后，已显示的增强按钮原地移动窗口位置（不移除/重建窗口，杜绝消失再显示） */
     fun refreshGeometry() {
         runOnMain {
             val side = lastSide ?: return@runOnMain
             if (!isShowing) return@runOnMain
+            val settings = SettingsStore.get()
+            val (screenW, screenH) = screenSize(App.appContext)
+            val density = App.appContext.resources.displayMetrics.density
+            val items = buildRenderItems(settings, side, screenW, screenH, density, lastActions, lastDetectedCenters)
+            if (items.isEmpty()) return@runOnMain
+            val wm = lastWm
+            if (wm != null && items.size == overlays.size) {
+                val diameter = (ICON_DIAMETER_DP * density).roundToInt()
+                val winW = diameter + (16f * density).roundToInt()
+                for (i in items.indices) {
+                    val ow = overlays[i]
+                    ow.lp.x = (items[i].center.x - winW / 2f).roundToInt()
+                    ow.lp.y = (items[i].center.y - diameter / 2f).roundToInt()
+                    ow.centerHolder.center = items[i].center
+                    runCatching { wm.updateViewLayout(ow.view, ow.lp) }
+                }
+                renderedItems = items
+                EventHub.log("悬浮窗", "DEBUG", "几何更新：${items.size} 个按钮原地移动，不重建窗口")
+                return@runOnMain
+            }
             showInternal(App.appContext, side, lastActions, lastDetectedCenters, lastPreview, skipIntro = true)
         }
     }
@@ -272,7 +299,7 @@ object OverlayController {
         context: Context,
         wm: WindowManager,
         windowType: Int,
-        center: PointF,
+        centerHolder: CenterHolder,
         action: QuickAction,
         diameter: Int,
         labelH: Int,
@@ -352,11 +379,11 @@ object OverlayController {
             false
         }
         container.setOnClickListener {
-            triggerAction(action, center, context, playFeedback = !longPressFeedbackFired)
+            triggerAction(action, centerHolder.center, context, playFeedback = !longPressFeedbackFired)
         }
         container.setOnLongClickListener {
             longPressFeedbackFired = true
-            playTapFeedback(context, wm, windowType, center, diameter)
+            playTapFeedback(context, wm, windowType, centerHolder.center, diameter)
             if (action.longPressType == ActionType.NONE) {
                 if (SettingsStore.get().iconRunLog) {
                     EventHub.log("图标", "DEBUG", "长按「${action.label}」未配置长按动作")
@@ -365,7 +392,7 @@ object OverlayController {
             }
             triggerAction(
                 QuickAction(action.label, action.icon, action.longPressType, action.longPressValue, true),
-                center, context, playFeedback = false, source = "长按"
+                centerHolder.center, context, playFeedback = false, source = "长按"
             )
             true
         }
