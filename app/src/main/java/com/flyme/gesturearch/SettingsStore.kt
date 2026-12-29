@@ -25,6 +25,7 @@ object SettingsStore {
     private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
     private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
     private const val KEY_LOG_PRINT = "log_print_enabled_v1"
+    private const val KEY_NEW_PLAN_B_MIGRATED = "new_plan_b_v12"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
 
@@ -178,6 +179,16 @@ object SettingsStore {
                 save(cached)
                 EventHub.log("设置", "INFO", "已把 $migrated 个默认动作图标替换为内置线性图标")
             }
+        }
+        // V12：新方案 B 强制应用列表权限与无障碍权限，并要求首次校准读取系统图标实际数量。
+        // 覆盖安装时重置引导与旧记忆，确保老用户也完成强制权限设置与首次图标数量校准。
+        if (!prefs.getBoolean(KEY_NEW_PLAN_B_MIGRATED, false)) {
+            cached.systemIconCount = 0
+            prefs.edit().putBoolean(KEY_NEW_PLAN_B_MIGRATED, true).apply()
+            save(cached)
+            ArcMemory.clear()
+            resetOnboarding()
+            EventHub.log("设置", "INFO", "新方案 B：需完成应用列表权限、无障碍强制授权与首次系统图标数量校准")
         }
     }
 
