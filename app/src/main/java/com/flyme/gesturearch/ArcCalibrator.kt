@@ -22,14 +22,16 @@ import kotlin.math.sqrt
 object ArcCalibrator {
     data class Result(val ok: Boolean, val message: String, val pointCount: Int = 0)
 
-    /** 原生手势面板探测结果：系统 UI 窗口节点数、图标簇数量与最大簇点数 */
-    data class PanelProbe(val nodes: Int, val clusters: Int, val maxCluster: Int) {
+    /** 原生手势面板探测结果：系统 UI 窗口节点数、图标簇数量、最大簇点数与是否符合系统 7 图标弧 */
+    data class PanelProbe(
+        val nodes: Int, val clusters: Int, val maxCluster: Int, val arcLike: Boolean = false
+    ) {
         /**
-         * 原生面板固定是弧形排列的 7 个同尺寸图标（动画初期可能少一两个），通常只有 1 簇。
-         * 面板退出后系统窗口里仍会出现其他成组同尺寸节点（实测 3 簇、最大簇 13 点），
-         * 若只判断「最大簇 >= 4」会把桌面/系统界面误判为面板仍在，轮盘就不会跟随收起。
+         * 只按簇点数判断不够：面板退出后系统窗口仍会出现其他成组同尺寸节点
+         * （实测 3 簇 / 13 点，以及切换应用瞬间 2 簇 / 5 点），都会被误判为面板仍在。
+         * 必须以「6~7 个同尺寸节点组成符合系统面板几何的弧」作为存在条件。
          */
-        val present: Boolean get() = clusters in 1..2 && maxCluster in 5..8
+        val present: Boolean get() = arcLike
     }
 
     private data class NodeSample(
@@ -83,7 +85,10 @@ object ArcCalibrator {
             val density = App.appContext.resources.displayMetrics.density
             val nodes = collectAccessibilityNodes(service, onlySystemUi = true)
             val clusters = if (nodes.size < 4) emptyList() else arcPointClusters(nodes, sw, sh, density)
-            PanelProbe(nodes.size, clusters.size, clusters.maxOfOrNull { it.size } ?: 0)
+            val best = clusters.maxByOrNull { it.size }
+            // 原生面板的 7 个图标构成屏幕下角的同心圆弧；只有簇点数与几何同时满足才算面板存在
+            val arcLike = best != null && best.size in 6..7 && ArcLayout.fitSystemArc(best, sw, sh) != null
+            PanelProbe(nodes.size, clusters.size, best?.size ?: 0, arcLike)
         } catch (_: Throwable) {
             null
         }
