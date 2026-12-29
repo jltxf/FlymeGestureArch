@@ -23,7 +23,7 @@ android {
         applicationId = "com.flyme.gesturearch"
         minSdk = 26
         targetSdk = 33
-        versionCode = 30
+        versionCode = 1
         versionName = "1.1.1"
     }
 
