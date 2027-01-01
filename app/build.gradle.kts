@@ -23,8 +23,8 @@ android {
         applicationId = "com.flyme.gesturearch"
         minSdk = 26
         targetSdk = 33
-        versionCode = 8
-        versionName = "1.1.8"
+        versionCode = 9
+        versionName = "1.1.9"
     }
 
     signingConfigs {

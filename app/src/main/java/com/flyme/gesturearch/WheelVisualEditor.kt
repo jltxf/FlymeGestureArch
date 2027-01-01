@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Handler
@@ -402,11 +403,17 @@ object WheelVisualEditor {
                     ActionIcons.drawable(context, action.iconRes, android.graphics.Color.WHITE) else null
                 if (appIcon != null) {
                     val pad = r * 0.16f
+                    val iconR = r - pad
+                    // 应用 APP 图标按圆形裁剪绘制，保持与悬浮窗轮盘一致的圆形外观
+                    val save = canvas.save()
+                    val clip = Path().apply { addCircle(cx, cy, iconR, Path.Direction.CW) }
+                    canvas.clipPath(clip)
                     appIcon.setBounds(
-                        (cx - r + pad).roundToInt(), (cy - r + pad).roundToInt(),
-                        (cx + r - pad).roundToInt(), (cy + r - pad).roundToInt()
+                        (cx - iconR).roundToInt(), (cy - iconR).roundToInt(),
+                        (cx + iconR).roundToInt(), (cy + iconR).roundToInt()
                     )
                     appIcon.draw(canvas)
+                    canvas.restoreToCount(save)
                 } else if (lineIcon != null) {
                     val ir = r * 0.62f
                     lineIcon.setBounds(

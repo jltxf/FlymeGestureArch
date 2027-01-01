@@ -1,9 +1,16 @@
 package com.flyme.gesturearch
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
+import kotlin.math.roundToInt
 
 /**
  * 内置动作图标：参照 Flyme 原生「内置动作」的黑色线性图标风格绘制的矢量图（res/drawable/ic_act_*.xml）。
@@ -99,6 +106,32 @@ object ActionIcons {
         val d = drawable(view.context, name, tint) ?: return false
         view.setImageDrawable(d)
         return true
+    }
+
+    /**
+     * 将应用图标按「居中裁剪 + 圆形遮罩」处理成指定边长的圆形图标。
+     * 轮盘组按钮容器本身是圆形，而应用图标多为方形/圆角方形，直接绘制会有方形四角露出圆底，
+     * 因此应用 APP 图标统一剪裁成圆形；处理失败返回 null，由调用方回退原图标。
+     */
+    fun circleCrop(context: Context, source: Drawable, size: Int): Drawable? {
+        if (size <= 0) return null
+        return runCatching {
+            val iw = source.intrinsicWidth.takeIf { it > 0 } ?: size
+            val ih = source.intrinsicHeight.takeIf { it > 0 } ?: size
+            // 等比缩放铺满（centerCrop），避免非方形图标被拉伸变形
+            val scale = maxOf(size.toFloat() / iw, size.toFloat() / ih)
+            val dw = (iw * scale).roundToInt()
+            val dh = (ih * scale).roundToInt()
+            val square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            source.setBounds((size - dw) / 2, (size - dh) / 2, (size + dw) / 2, (size + dh) / 2)
+            source.draw(Canvas(square))
+            val round = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            Canvas(round).drawCircle(size / 2f, size / 2f, size / 2f, paint)
+            BitmapDrawable(context.resources, round)
+        }.getOrNull()
     }
 
     /** 旧版默认 emoji/字符图标 → 内置图标名，覆盖安装时让已添加的默认按钮自动换新图标 */

@@ -79,8 +79,6 @@ object OverlayController {
     private var padActive = false
     private var hoveredSlot = -1
     private var dwellRunnable: Runnable? = null
-    private var dwellAnchorX = 0f
-    private var dwellAnchorY = 0f
     private var padDownX = 0f
     private var padDownY = 0f
     /** 本次按下后是否真的滑动过：区分「直接按住图标（保留长按）」与「滑动后停在图标上」 */
@@ -362,9 +360,13 @@ object OverlayController {
             context.packageManager.getApplicationIcon(action.iconPackage)
         }.getOrNull() else null
         if (appIcon != null) {
-            circle.addView(ImageView(context).apply { setImageDrawable(appIcon) }, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER
-            ).apply { setMargins(iconPadding / 2, iconPadding / 2, iconPadding / 2, iconPadding / 2) })
+            // 应用 APP 图标统一剪裁为圆形，避免方形图标四角露出圆形底
+            val inner = (diameter - iconPadding).coerceAtLeast(1)
+            val roundIcon = ActionIcons.circleCrop(context, appIcon, inner)
+            circle.addView(ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageDrawable(roundIcon ?: appIcon)
+            }, FrameLayout.LayoutParams(inner, inner, Gravity.CENTER))
         } else if (action.iconRes.isNotBlank() && ActionIcons.res(action.iconRes) != 0) {
             val inner = (diameter * 0.62f).roundToInt()
             circle.addView(ImageView(context).apply {
@@ -569,17 +571,17 @@ object OverlayController {
                     if (mdx * mdx + mdy * mdy > slop * slop) {
                         padSlideOccurred = true
                         cancelLongPress()
+                        // 按下后首次判定为滑动：若手指仍在该图标内，开始累计停靠计时
+                        if (idx >= 0 && idx == hoveredSlot) scheduleDwell(idx)
                     }
                 }
                 if (idx != hoveredSlot) {
                     padSlideOccurred = true
                     cancelLongPress()
                     setHover(idx)
-                    scheduleDwell(idx, sx, sy)
-                } else if (idx >= 0) {
-                    val dx = sx - dwellAnchorX
-                    val dy = sy - dwellAnchorY
-                    if (dx * dx + dy * dy > slop * slop) scheduleDwell(idx, sx, sy)
+                    // 只有切换图标（或滑出热区）才重新开始 300ms 停靠计时；
+                    // 同一图标内的轻微移动不重置计时，避免手指停在图标上却因微小抖动始终不触发
+                    scheduleDwell(idx)
                 }
                 return true
             }
@@ -669,10 +671,9 @@ object OverlayController {
             .start()
     }
 
-    private fun scheduleDwell(idx: Int, x: Float, y: Float) {
+    /** 开始/重置「停在图标上 HOVER_DWELL_MS」计时；同一图标内移动不会调用此函数 */
+    private fun scheduleDwell(idx: Int) {
         cancelDwell()
-        dwellAnchorX = x
-        dwellAnchorY = y
         if (idx < 0) return
         val runnable = Runnable {
             dwellRunnable = null
