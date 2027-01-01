@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -42,6 +43,18 @@ object Onboarding {
     private var calibrationOk = false
     private var host: Activity? = null
     private var onFinish: (() -> Unit)? = null
+    // 可选的第 7 步：横屏系统手势校准（切横屏 → 滚动到本卡片 → 等待唤出手势校准 → 点完成后恢复竖屏）
+    private var scrollHost: ScrollView? = null
+    private var landscapeCard: LinearLayout? = null
+    private var landscapeMark: TextView? = null
+    private var landscapeStatus: TextView? = null
+    private var landscapeStart: Button? = null
+    private var landscapeDone: Button? = null
+    private var landscapeSkip: Button? = null
+    private var landscapeMode = false
+    private var landscapeDoneOk = false
+    private var landscapeReady = false
+    private var landscapeMessage = "可选：切到横屏后唤出一次系统手势，单独记录横屏几何；可直接跳过，不影响完成引导。"
 
     fun build(activity: MainActivity, onDone: () -> Unit): View {
         host = activity
@@ -50,6 +63,14 @@ object Onboarding {
         autoArmed = false
         calibrationOk = false
         calibrationMessage = "尚未开始：完成前 5 步后会自动提示唤出手势"
+        landscapeMode = false
+        landscapeDoneOk = false
+        landscapeReady = false
+        landscapeMessage = "可选：切到横屏后唤出一次系统手势，单独记录横屏几何；可直接跳过，不影响完成引导。"
+        // 若上次在横屏校准中途离开页面，重建时先交回系统方向
+        if (activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
 
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -134,6 +155,24 @@ object Onboarding {
         s6.extra?.visibility = View.GONE
         steps.add(s6); box.addView(s6.card)
 
+        // ⑦ 横屏系统手势校准：可选、可跳过，不参与引导完成条件
+        val s7 = stepCard(activity, 7, "横屏系统手势校准（可选）",
+            "点击后 App 切到横屏并自动滚动到本卡片，等待你从屏幕左下/右下角唤出一次 Flyme 原生手势完成横屏几何校准；成功后再点「校准完成，恢复竖屏」。横屏几何按方向+分辨率单独记忆，不会清空竖屏记忆。此步不强制，可直接跳过。")
+        s7.action.text = "切换横屏并开始校准"
+        s7.extra?.text = "跳过横屏校准"
+        s7.extra?.visibility = View.GONE
+        s7.action.setOnClickListener { startLandscapeCalibration(activity) }
+        s7.extra?.setOnClickListener { finishLandscapeCalibration(true) }
+        val lsDone = wideButton(activity, "校准完成，恢复竖屏") { finishLandscapeCalibration(false) }
+        s7.card.addView(lsDone)
+        landscapeCard = s7.card
+        landscapeMark = s7.mark
+        landscapeStatus = s7.status
+        landscapeStart = s7.action
+        landscapeSkip = s7.extra
+        landscapeDone = lsDone
+        box.addView(s7.card)
+
         val geoCard = card(activity, "当前拱形几何")
         geometryText = label(activity, "", 12f)
         geoCard.addView(geometryText)
@@ -141,6 +180,8 @@ object Onboarding {
 
         val finish = primaryButton(activity, "完成引导，开始使用") {
             ArcCalibrator.cancel()
+            landscapeMode = false
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             SettingsStore.markOnboardingDone()
             Toast.makeText(activity, "引导完成，可随时在「拱形与按钮」页重新校准", Toast.LENGTH_SHORT).show()
             onFinish?.invoke()
@@ -151,8 +192,88 @@ object Onboarding {
         finishButton = finish
         box.addView(finish)
 
+        val scroll = ScrollView(activity).apply { setBackgroundColor(AppUi.BG); addView(box) }
+        scrollHost = scroll
         refresh()
-        return ScrollView(activity).apply { setBackgroundColor(AppUi.BG); addView(box) }
+        return scroll
+    }
+
+    /** 与 stepCard 内按钮样式一致的整行按钮 */
+    private fun wideButton(activity: MainActivity, text: String, onClick: () -> Unit): Button =
+        Button(activity).apply {
+            this.text = text
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(AppUi.ACCENT)
+            background = AppUi.rounded(activity, AppUi.FILL, AppUi.PILL_RADIUS)
+            minWidth = 0; minimumWidth = 0
+            minHeight = 0; minimumHeight = 0
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 40f)
+            ).apply { setMargins(dp(activity, 4f), dp(activity, 8f), dp(activity, 4f), 0) }
+            setOnClickListener { onClick() }
+        }
+
+    /** 切到横屏 → 滚动到本卡片 → 等待用户唤起系统手势开始持续校准 */
+    private fun startLandscapeCalibration(activity: MainActivity) {
+        if (landscapeMode) return
+        landscapeMode = true
+        landscapeDoneOk = false
+        landscapeMessage = "横屏校准中：App 已切到横屏，请从屏幕左下/右下角唤出 Flyme 原生手势，保持系统图标不动…"
+        updateLandscapeUi()
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        // 等横屏布局稳定后再滚动与开启持续校准，避免把竖屏尺寸当成横屏尺寸
+        activity.window.decorView.postDelayed({
+            if (!landscapeMode) return@postDelayed
+            scrollToLandscapeCard(activity)
+            ArcCalibrator.start { result ->
+                if (!landscapeMode) return@start
+                landscapeDoneOk = result.ok
+                landscapeMessage = if (result.ok)
+                    "✓ 横屏校准完成：${result.message}\n请点「校准完成，恢复竖屏」"
+                else "横屏校准未成功：${result.message}（可重新点开始，或跳过）"
+                updateLandscapeUi()
+            }
+        }, 700L)
+    }
+
+    /** 横屏校准流程结束：恢复竖屏；跳过时不影响引导完成 */
+    private fun finishLandscapeCalibration(skipped: Boolean) {
+        if (!landscapeMode && !skipped) return
+        ArcCalibrator.cancel()
+        landscapeMode = false
+        landscapeDoneOk = false
+        landscapeMessage = if (skipped) "已跳过横屏校准（不影响完成引导）"
+        else "✓ 横屏校准完成，已恢复竖屏；横屏几何按方向+分辨率单独记忆"
+        val activity = host ?: return
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        updateLandscapeUi()
+        activity.window.decorView.postDelayed({
+            if (host == null || landscapeMode) return@postDelayed
+            // 恢复竖屏后交回系统方向，并恢复第 6 步的竖屏持续校准
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (!calibrationOk) startCalibration(activity)
+        }, 1_000L)
+    }
+
+    private fun scrollToLandscapeCard(activity: Activity) {
+        val sv = scrollHost ?: return
+        val target = landscapeCard ?: return
+        sv.post {
+            val y = target.top - dp(activity, 12f)
+            sv.smoothScrollTo(0, y.coerceAtLeast(0))
+        }
+    }
+
+    private fun updateLandscapeUi() {
+        landscapeStatus?.text = landscapeMessage
+        landscapeStatus?.setTextColor(if (landscapeDoneOk) AppUi.TEAL else AppUi.ACCENT)
+        landscapeMark?.text = if (landscapeDoneOk) "✓" else "○"
+        landscapeMark?.setTextColor(if (landscapeDoneOk) AppUi.TEAL else AppUi.ACCENT)
+        landscapeStart?.isEnabled = !landscapeMode && landscapeReady
+        landscapeStart?.text = if (landscapeMode) "横屏校准中…" else "切换横屏并开始校准"
+        landscapeDone?.isEnabled = landscapeMode && landscapeDoneOk
+        landscapeSkip?.visibility = if (landscapeMode) View.VISIBLE else View.GONE
     }
 
     private fun stepCard(
@@ -232,12 +353,17 @@ object Onboarding {
             else "○ 未开启（必需，不可跳过）")
         updateStep(steps.getOrNull(4), monitorOk,
             if (monitorOk) "✓ 日志监听运行中" else "○ 未启动日志监听")
-        if (ArcCalibrator.isPending && !calibrationOk) {
+        if (ArcCalibrator.isPending && !calibrationOk && !landscapeMode) {
             calibrationMessage = "校准中｜${ArcCalibrator.statusText}"
+        }
+        if (landscapeMode && !landscapeDoneOk && ArcCalibrator.isPending) {
+            landscapeMessage = "横屏校准中｜${ArcCalibrator.statusText}"
         }
         updateStep(steps.getOrNull(5), calibrationOk, calibrationMessage)
         steps.getOrNull(5)?.action?.text =
             if (ArcCalibrator.isPending) "校准中（持续监听手势）…" else "开启持续校准"
+        // 横屏校准期间不让第 6 步按钮抢走持续校准回调
+        steps.getOrNull(5)?.action?.isEnabled = !landscapeMode
 
         val s = SettingsStore.get()
         val geo = ArcLayout.defaultGeometry(s,
@@ -250,11 +376,13 @@ object Onboarding {
             append("状态：${if (s.calibrated) "已自动对齐（${s.calibratedNodeCount} 个系统图标）" else "默认几何（唤出一次手势会自动实测对齐）"}")
         }
         val allReady = shizukuOk && overlayOk && usageOk && a11yOk && monitorOk
+        landscapeReady = a11yOk && monitorOk
         finishButton?.isEnabled = allReady
-        finishButton?.text = if (allReady) "完成引导，开始使用" else "请先完成全部必需权限与首次校准"
+        finishButton?.text = if (allReady) "完成引导，开始使用（横屏校准可跳过）" else "请先完成全部必需权限与首次校准"
+        updateLandscapeUi()
 
-        // 全部必需权限齐备后自动进入第 6 步等待首次校准，无需再点一次按钮
-        if (!autoArmed && !calibrationOk && allReady) {
+        // 全部必需权限齐备后自动进入第 6 步等待首次校准（横屏校准期间暂缓），无需再点一次按钮
+        if (!autoArmed && !calibrationOk && allReady && !landscapeMode) {
             autoArmed = true
             startCalibration(activity)
         }
@@ -270,10 +398,21 @@ object Onboarding {
     }
 
     fun detach() {
+        if (landscapeMode) host?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         host = null
         onFinish = null
         geometryText = null
         finishButton = null
+        scrollHost = null
+        landscapeCard = null
+        landscapeMark = null
+        landscapeStatus = null
+        landscapeStart = null
+        landscapeDone = null
+        landscapeSkip = null
+        landscapeMode = false
+        landscapeDoneOk = false
+        landscapeReady = false
     }
 }
 

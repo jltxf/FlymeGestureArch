@@ -26,6 +26,7 @@ object SettingsStore {
     private const val KEY_AUTO_START_MONITOR = "auto_start_monitor_v1"
     private const val KEY_LOG_PRINT = "log_print_enabled_v1"
     private const val KEY_NEW_PLAN_B_MIGRATED = "new_plan_b_v12"
+    private const val KEY_GEOMETRY_V13 = "geometry_v13"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
 
@@ -189,6 +190,22 @@ object SettingsStore {
             ArcMemory.clear()
             resetOnboarding()
             EventHub.log("设置", "INFO", "新方案 B：需完成应用列表权限、无障碍强制授权与首次系统图标数量校准")
+        }
+        // V13：旧几何记忆/旧标定可能来自旧系统或不同分辨率（实测出现半径 0.41×短边的残留记录），
+        // 超时兜底时会把整轮图标画在错误半径上；升级后清空记忆并恢复默认标定，首轮手势重新实测。
+        if (!prefs.getBoolean(KEY_GEOMETRY_V13, false)) {
+            cached.arcRadiusRatio = 0.62f
+            cached.arcCenterXRatio = 0.0f
+            cached.arcCenterYRatio = 1.0f
+            cached.arcStartAngle = -81f
+            cached.arcEndAngle = -9f
+            cached.arcOffsetDp = 0f
+            cached.calibrated = false
+            cached.calibratedNodeCount = 0
+            prefs.edit().putBoolean(KEY_GEOMETRY_V13, true).apply()
+            save(cached)
+            ArcMemory.clear()
+            EventHub.log("设置", "INFO", "几何记忆已重置：清除旧记忆/旧标定，首轮手势按系统图标重新实测")
         }
     }
 

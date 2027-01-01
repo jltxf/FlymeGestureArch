@@ -49,6 +49,8 @@ object ArcLayout {
      * 面板退出后清空本变量，但持久化记忆仍保留，供下一次绘制直接落位与对比。
      */
     @Volatile var liveGeometry: ArcGeometry? = null
+    /** 本次运行态几何的来源说明（绘制前采样实测 / 记忆几何 / 默认兜底），仅用于日志诊断 */
+    @Volatile var liveGeometrySource: String? = null
 
     /** 首次校准前的默认系统图标数；首次唤起系统手势校准时按实际读到的图标数量更新 */
     private const val DEFAULT_SYSTEM_ICON_COUNT = 7
@@ -96,7 +98,8 @@ object ArcLayout {
         val spanOk = span in 40f..125f
         val centerOk = geo.cx in (-0.55f * base)..(0.30f * base) &&
             geo.cy in (0.60f * screenH)..(1.30f * screenH)
-        val radiusOk = geo.radius in (0.35f * base)..(1.15f * base)
+        // 实测 Flyme 系统弧半径约 0.62×短边；下限收紧到 0.45，挡掉旧记忆/异常拟合出的 0.41×短边小弧
+        val radiusOk = geo.radius in (0.45f * base)..(1.15f * base)
         return spanOk && centerOk && radiusOk
     }
 
@@ -486,7 +489,7 @@ object ArcLayout {
         val geo = live ?: resolvedGeometry(settings, screenW, screenH)
         val caps = ringCapacities(settings, screenW, screenH, density)
         val source = when {
-            live != null -> "本次实测"
+            live != null -> liveGeometrySource ?: "运行态几何"
             remembered != null -> "已记忆几何"
             else -> "默认兜底"
         }

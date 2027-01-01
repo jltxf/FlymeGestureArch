@@ -188,14 +188,17 @@ object ArcCalibrator {
         panelShownAtMs = System.currentTimeMillis()
         if (!needResample) {
             val (sw, sh) = OverlayController.screenSize(App.appContext)
+            val fromLive = ArcLayout.liveGeometry != null
             val geo = ArcLayout.liveGeometry ?: ArcMemory.remembered(sw, sh)
             if (geo != null) {
                 ArcLayout.liveGeometry = geo
+                if (!fromLive) ArcLayout.liveGeometrySource = "记忆几何"
                 mainHandler.post { onReady(geo) }
                 return
             }
         }
         ArcLayout.liveGeometry = null
+        ArcLayout.liveGeometrySource = null
         autoReadyCallback = onReady
         val service = currentService
         if (service == null) {
@@ -207,7 +210,7 @@ object ArcCalibrator {
         for (delay in delays) {
             mainHandler.postDelayed({
                 if (gen != samplingRun || autoReadyCallback == null) return@postDelayed
-                attemptAsync(currentService, armed, scheduled = true)
+                attemptAsync(currentService, armed, scheduled = true, gen = gen)
             }, delay)
         }
     }
@@ -233,13 +236,17 @@ object ArcCalibrator {
         GestureEvent.LogLine("校准", if (active) "等待原生手势 ($points 点)" else "校准结束", active)
 
     private fun attemptAsync(service: AccessibilityService?, manual: Boolean,
-                             scheduled: Boolean = false, retry: Int = 0) {
+                             scheduled: Boolean = false, retry: Int = 0,
+                             gen: Int = samplingRun) {
         if (manual && !armed) return
+        if (!manual && gen != samplingRun) return
         if (running) {
             // 面板显示的时间窗很短：排程采样不能因上一次读取还没结束就被直接丢弃，稍后重试
-            if (scheduled && manual && retry < 10) {
+            if (scheduled && retry < 8) {
                 mainHandler.postDelayed({
-                    if (armed) attemptAsync(service, true, scheduled = true, retry = retry + 1)
+                    if (manual && !armed) return@postDelayed
+                    if (!manual && gen != samplingRun) return@postDelayed
+                    attemptAsync(service, manual, scheduled = true, retry = retry + 1, gen = gen)
                 }, 90L)
             }
             return
@@ -251,7 +258,7 @@ object ArcCalibrator {
         running = true
         Thread {
             try {
-                runAttempt(service, manual)
+                runAttempt(service, manual, gen)
             } catch (e: Throwable) {
                 EventHub.log("校准", "WARN", "读取原生按钮节点异常：${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -269,6 +276,14 @@ object ArcCalibrator {
             abs(geo.radius - old.radius) > 4f ||
             abs(geo.startAngle - old.startAngle) > 0.6f ||
             abs(geo.endAngle - old.endAngle) > 0.6f
+        // 横屏手动校准只写「方向 + 分辨率」的横屏记忆，不覆盖竖屏默认标定参数，
+        // 保证横竖屏几何各自独立，横屏校准不会污染竖屏记忆/标定
+        if (ArcLayout.isLandscape(screenW, screenH) && s.calibrated) {
+            ArcMemory.remember(geo, screenW, screenH)
+            EventHub.log("校准", "INFO",
+                "横屏校准：仅写入横屏几何记忆（L_${screenW}x${screenH}），不改动竖屏默认标定")
+            return changed
+        }
         // 圆心 X / 半径按短边归一化：竖屏短边=宽、横屏短边=高，校准结果横竖屏可复用
         val base = ArcLayout.baseSize(screenW, screenH)
         s.arcCenterXRatio = geo.cx / base
@@ -285,7 +300,9 @@ object ArcCalibrator {
         return changed
     }
 
-    private fun runAttempt(service: AccessibilityService?, manual: Boolean) {
+    private fun runAttempt(service: AccessibilityService?, manual: Boolean, gen: Int) {
+        // 已被超时兜底、手势收起或新手势替代的采样直接丢弃，避免旧几何写回运行态或误交付给下一轮手势
+        if (!manual && gen != samplingRun) return
         val (screenW, screenH) = OverlayController.screenSize(App.appContext)
         if (screenW <= 0 || screenH <= 0) return
         val density = App.appContext.resources.displayMetrics.density
@@ -358,9 +375,12 @@ object ArcCalibrator {
             "（步长 ${step.toString().take(5)}°），圆残差 ${fit.maxResidualPx.roundToInt()}px，槽位残差 ${fit.slotResidualDeg.toString().take(4)}°"
 
         if (!manual) {
+            // 窗口树扫描耗时较长，读到结果时本轮可能已被超时兜底/收起，必须丢弃过期结果
+            if (gen != samplingRun) return
             // 新方案 B：绘制轮盘组之前完成采样并记录运行态几何，绘制后不再重绘
             ArcMemory.compareAndUpdate(geo, screenW, screenH)
             ArcLayout.liveGeometry = geo
+            ArcLayout.liveGeometrySource = "绘制前采样实测"
             samplingRun++ // 停止本次手势后续排程采样，运行态几何锁定
             val cb = autoReadyCallback
             autoReadyCallback = null
@@ -395,6 +415,7 @@ object ArcCalibrator {
     /** 原生面板收起时清空本次运行态几何，避免残留到下一次不同方向/不同机型的绘制 */
     fun clearLiveGeometry() {
         ArcLayout.liveGeometry = null
+        ArcLayout.liveGeometrySource = null
     }
 
     /** 一键抓取当前原生面板节点特征，用于定位 Flyme 真实按钮节点 */

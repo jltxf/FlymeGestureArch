@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
  * 1) SystemGesture-BottomPressDetect / WindowModeGestureListener 的 ACTION_DOWN + x 坐标 -> 判定 Left/Right，
  *    同时检测屏幕方向是否变化，并在「绘制轮盘组之前」启动/恢复运行态几何；
  * 2) com.flyme.ACTION_STOP_ONE_HANDED 广播 -> 仅当运行态几何已就绪时一次性绘制轮盘组，
- *    否则等待采样完成后再画（超时才用记忆/默认几何兜底绘制一次，绘制后本轮锁定，绝不重绘）；
+ *    否则等待采样完成后再画（超时仅允许用已记忆几何绘制，无记忆则不绘制并等待下一轮重新采样，绘制后本轮锁定，绝不重绘）；
  * 3) SystemGesture-MzPhoneWindowManager interceptMotionBeforeQueueing -> 点击空白关闭增强按钮；
  * 4) PANEL_GONE / onDisplayChanged -> 原生面板结束或屏幕方向变化时同步收起；
  *    方向变化会清空运行态几何并强制在下次绘制前重新采样。
@@ -22,7 +22,13 @@ import kotlin.math.roundToInt
  * 显示与左右/方向判定仍完全由日志负责，绘制后锁定不重绘。
  */
 object GestureCoordinator {
-    private const val GEOMETRY_WAIT_TIMEOUT_MS = 280L
+    /**
+     * 绘制前等待实测几何的最长时间（从 STOP 广播起算）。
+     * 无障碍窗口树单次扫描约 250~300ms，且首个采样点可能在面板动画尚未完成时失败，
+     * 需要给第二次扫描留出时间：280ms 会让正常采样被截断而退回错误兜底几何，改为 650ms。
+     * 采样成功会立即回调绘制，不会等满这个超时。
+     */
+    private const val GEOMETRY_WAIT_TIMEOUT_MS = 650L
     // 原生面板退出探测参数（#1）
     private const val PANEL_WATCH_INTERVAL_MS = 220L
     private const val PANEL_WATCH_MAX_MS = 15_000L
@@ -265,18 +271,22 @@ object GestureCoordinator {
         stopReceived = false
         geometryLocked = false
         recordSide(detected, "logcat x=$x")
-        val sample = needResample || ArcLayout.liveGeometry == null
-        val planText = if (sample) "绘制前启动系统图标采样" else "沿用已记录的运行态几何"
+        // 严格按「仅首次（初始化）或横竖屏/分辨率变化才重新采样」：
+        // 方向未变且已有运行态/记忆几何时直接沿用，不再重新采样
+        val rememberedGeo = ArcMemory.remembered(sw, sh)
+        val sample = needResample || (ArcLayout.liveGeometry == null && rememberedGeo == null)
+        val planText = if (sample) "绘制前启动系统图标采样" else "沿用已记录的记忆/运行态几何（不重新采样）"
         EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> $planText，等待显示广播")
         ArcCalibrator.onGestureStarted(sample) { geo ->
             // 回调在主线程：先记录运行态几何；若 STOP 广播已到达则立即绘制
             if (pendingSide == null || geometryLocked) return@onGestureStarted
             ArcLayout.liveGeometry = geo
+            if (sample) ArcLayout.liveGeometrySource = "绘制前采样实测"
             needResample = false
             EventHub.log("手势", "DEBUG",
                 "运行态几何已就绪：圆心(${geo.cx.roundToInt()},${geo.cy.roundToInt()}) " +
                     "半径${geo.radius.roundToInt()} 角度${geo.startAngle.roundToInt()}°~${geo.endAngle.roundToInt()}°")
-            if (stopReceived) showWithGeometry(geo, "绘制前采样实测")
+            if (stopReceived) showWithGeometry(geo, if (sample) "绘制前采样实测" else "记忆/运行态几何")
         }
         // 不是每个 ACTION_DOWN 都会呼出六键：上滑进最近任务等手势不发 STOP 广播。
         if (OverlayController.isShowing && SettingsStore.get().closeOnBlankTouch) {
@@ -326,19 +336,32 @@ object GestureCoordinator {
         if (ready != null && ArcLayout.isReasonableGeometry(ready,
                 OverlayController.screenSize(App.appContext).first,
                 OverlayController.screenSize(App.appContext).second)) {
-            showWithGeometry(ready, "运行态几何")
+            showWithGeometry(ready, ArcLayout.liveGeometrySource ?: "运行态几何")
             return
         }
-        // 几何未就绪：先不画轮盘，等待 SIDE 阶段启动的采样完成；超时才用记忆/默认兜底画一次
+        // 几何未就绪：先不画轮盘，等待 SIDE 阶段启动的采样完成；超时只允许用「已记忆几何」绘制，
+        // 没有记忆几何则本轮不绘制（不再用默认几何兜底），保持待重新采样，下一轮手势重新采样
         EventHub.log("手势", "DEBUG", "运行态几何尚未就绪，等待绘制前采样（最多 ${GEOMETRY_WAIT_TIMEOUT_MS}ms）")
         cancelShowTimeout()
         showTimeoutRunnable = Runnable {
             showTimeoutRunnable = null
             if (!stopReceived || geometryLocked || pendingSide == null) return@Runnable
             val (sw, sh) = OverlayController.screenSize(App.appContext)
-            val fallback = ArcMemory.remembered(sw, sh) ?: ArcLayout.defaultGeometry(settings, sw, sh)
-            EventHub.log("手势", "WARN", "绘制前采样超时，使用已记忆/默认几何一次性绘制，本轮不再重绘")
-            showWithGeometry(fallback, "记忆/默认兜底")
+            val remembered = ArcMemory.remembered(sw, sh)
+                ?.takeIf { ArcLayout.isReasonableGeometry(it, sw, sh) }
+            if (remembered == null) {
+                EventHub.log("手势", "WARN",
+                    "绘制前采样超时且无记忆几何 -> 本轮不绘制，保持待重新采样，下一轮手势重新采样")
+                ArcCalibrator.cancelGestureSampling()
+                pendingSide = null
+                stopReceived = false
+                geometryLocked = false
+                needResample = true
+                clearSide()
+                return@Runnable
+            }
+            EventHub.log("手势", "WARN", "绘制前采样超时，使用已记忆几何一次性绘制，本轮不再重绘")
+            showWithGeometry(remembered, "记忆几何兜底")
         }.also { handler.postDelayed(it, GEOMETRY_WAIT_TIMEOUT_MS) }
     }
 
@@ -349,6 +372,8 @@ object GestureCoordinator {
         cancelShowTimeout()
         ArcCalibrator.cancelGestureSampling()
         ArcLayout.liveGeometry = geo
+        ArcLayout.liveGeometrySource = reason
+        needResample = false
         pendingSide = null
         stopReceived = false
         geometryLocked = true
@@ -464,7 +489,10 @@ object GestureCoordinator {
         val settings = SettingsStore.get()
         val (sw, sh) = OverlayController.screenSize(App.appContext)
         if (ArcLayout.liveGeometry == null) {
-            ArcLayout.liveGeometry = ArcMemory.remembered(sw, sh) ?: ArcLayout.defaultGeometry(settings, sw, sh)
+            val remembered = ArcMemory.remembered(sw, sh)
+                ?.takeIf { ArcLayout.isReasonableGeometry(it, sw, sh) }
+            ArcLayout.liveGeometry = remembered ?: ArcLayout.defaultGeometry(settings, sw, sh)
+            ArcLayout.liveGeometrySource = if (remembered != null) "预览/记忆几何" else "预览/默认几何"
         }
         val actions = settings.buttonsFor(target, foregroundPackage)
         OverlayController.show(App.appContext, target, actions, null, preview = true)
@@ -472,7 +500,7 @@ object GestureCoordinator {
         shownAtMs = System.currentTimeMillis()
     }
 
-    /** 统一收起：清运行态几何与待绘制任务，但保留 ArcMemory 持久化几何供连续同方向快速恢复 */
+    /** 统一收起：清待绘制任务，但保留运行态/记忆几何供同方向下一次手势直接沿用（不再重新采样） */
     private fun finishGesture(reason: String) {
         stopPanelWatch()
         blankTouchArmed = false
@@ -482,7 +510,9 @@ object GestureCoordinator {
         cancelHide()
         cancelShowTimeout()
         ArcCalibrator.cancelGestureSampling()
-        ArcCalibrator.clearLiveGeometry()
+        // 仅当本轮需要重新采样（首次/方向变化/无记忆超时未绘制）时才清掉运行态几何；
+        // 正常实测或记忆几何保留，方向未变时下一次手势零延迟直接沿用
+        if (needResample) ArcCalibrator.clearLiveGeometry()
         stopReceived = false
         geometryLocked = false
         pendingSide = null

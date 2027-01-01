@@ -96,16 +96,15 @@ object ArcMemory {
         prefs.edit().putString(KEY_RECORDS, root.toString()).apply()
     }
 
-    /** 当前屏幕的记忆几何：精确匹配优先；同方向且宽高比接近时按比例复用 */
+    /**
+     * 当前屏幕的记忆几何：只认「方向 + 分辨率」完全一致的记录。
+     * 不再按宽高比近似复用其他分辨率/其他机型的记忆——那会把旧系统或别的机型测到的
+     * 小半径弧（例如 0.41×短边）套到当前屏幕上，超时兜底时整轮图标错位。
+     */
     fun remembered(screenW: Int, screenH: Int): ArcLayout.ArcGeometry? {
         ensureLoaded()
         val landscape = ArcLayout.isLandscape(screenW, screenH)
-        entries[key(landscape, screenW, screenH)]?.geo?.toArc(screenW, screenH)?.let { return it }
-        val ratio = screenW.toFloat() / screenH
-        val candidate = entries.values
-            .filter { it.landscape == landscape && abs(it.screenW.toFloat() / it.screenH - ratio) < 0.08f }
-            .maxByOrNull { it.updatedAtMs } ?: return null
-        val geo = candidate.geo.toArc(screenW, screenH)
+        val geo = entries[key(landscape, screenW, screenH)]?.geo?.toArc(screenW, screenH) ?: return null
         return if (ArcLayout.isReasonableGeometry(geo, screenW, screenH)) geo else null
     }
 
