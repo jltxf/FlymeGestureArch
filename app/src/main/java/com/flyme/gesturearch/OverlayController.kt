@@ -21,6 +21,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -67,6 +68,31 @@ object OverlayController {
     private var lastPreview = false
     /** 当前已绘制的按钮中心与动作，供系统拦截触摸时按日志坐标命中 */
     @Volatile private var renderedItems: List<RenderItem> = emptyList()
+    /** 与 renderedItems 一一对应的图标窗口根视图，用于滑动经过时的放大/回弹动画 */
+    private var iconViews: List<View> = emptyList()
+    /** 覆盖图标的透明滑动选择层：接收按下/滑动/抬起，实时命中图标并触发震动与动画 */
+    private var padView: View? = null
+    private var padLeft = 0
+    private var padTop = 0
+    private var padActive = false
+    private var hoveredSlot = -1
+    private var dwellRunnable: Runnable? = null
+    private var dwellAnchorX = 0f
+    private var dwellAnchorY = 0f
+    private var padDownX = 0f
+    private var padDownY = 0f
+    /** 本次按下后是否真的滑动过：区分「直接按住图标（保留长按）」与「滑动后停在图标上」 */
+    private var padSlideOccurred = false
+    private var longPressRunnable: Runnable? = null
+    /** 滑动命中半径（图标半径 + 6dp），同时也是滑动层的可触摸区域半径 */
+    @Volatile private var padTouchRadius = 0f
+
+    /** 手指停在图标上多久后执行「点击打开图标」 */
+    private const val HOVER_DWELL_MS = 300L
+    /** 直接按住图标多久后触发长按动作 */
+    private const val LONG_PRESS_MS = 520L
+    /** 手指在同一图标内移动超过该距离（dp）才重新计时停靠 */
+    private const val HOVER_MOVE_SLOP_DP = 4f
 
     fun registerFallbackService(service: AccessibilityService?) {
         fallbackService = service
@@ -160,7 +186,7 @@ object OverlayController {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = (item.center.x - winW / 2f).roundToInt()
-                y = (item.center.y - diameter / 2f).roundToInt()
+                y = (item.center.y - winH / 2f).roundToInt()
             }
             val added = runCatching { wm.addView(btn, lp) }
             if (added.isSuccess) {
@@ -174,6 +200,8 @@ object OverlayController {
         }
         overlays.addAll(pending)
         renderedItems = items
+        iconViews = pending.map { it.view }
+        padTouchRadius = diameter / 2f + 6f * density
         isShowing = true
         for (item in pending) {
             val btn = item.view
@@ -189,6 +217,10 @@ object OverlayController {
                 btn.scaleX = 1f
                 btn.scaleY = 1f
             }
+        }
+        // 图标上方加一层透明滑动选择层：仅在图标热区可触摸，空白区域仍透传给系统面板
+        if (settings.slideSelectEnabled) {
+            addSlidePad(hostContext, wm, windowType, screenW, screenH)
         }
         val channel = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             "悬浮窗权限" else "无障碍悬浮窗"
@@ -247,10 +279,11 @@ object OverlayController {
             if (wm != null && items.size == overlays.size) {
                 val diameter = (ICON_DIAMETER_DP * density).roundToInt()
                 val winW = diameter + (16f * density).roundToInt()
+                val winH = diameter + (8f * density).roundToInt()
                 for (i in items.indices) {
                     val ow = overlays[i]
                     ow.lp.x = (items[i].center.x - winW / 2f).roundToInt()
-                    ow.lp.y = (items[i].center.y - diameter / 2f).roundToInt()
+                    ow.lp.y = (items[i].center.y - winH / 2f).roundToInt()
                     ow.centerHolder.center = items[i].center
                     runCatching { wm.updateViewLayout(ow.view, ow.lp) }
                 }
@@ -268,6 +301,17 @@ object OverlayController {
     }
 
     private fun dismissInternal(immediate: Boolean = true) {
+        cancelDwell()
+        cancelLongPress()
+        padActive = false
+        padSlideOccurred = false
+        hoveredSlot = -1
+        iconViews = emptyList()
+        padView?.let { pv ->
+            padView = null
+            val padWm = lastWm ?: (pv.context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+            runCatching { padWm?.removeViewImmediate(pv) }
+        }
         if (overlays.isEmpty()) return
         val current = overlays.toList()
         overlays.clear()
@@ -303,7 +347,7 @@ object OverlayController {
         val density = context.resources.displayMetrics.density
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             setBackgroundColor(Color.TRANSPARENT)
             isClickable = true
         }
@@ -394,6 +438,275 @@ object OverlayController {
         return container
     }
 
+    // ================= 滑动选择：手指划过图标震动+动画，停在图标上执行点击 =================
+
+    /** 滑动选择层是否正在跟踪一次按下（系统日志兜底用） */
+    fun isPadTracking(): Boolean = padActive
+
+    /** 手指坐标是否落在轮盘任意图标热区内（用于区分按在图标与点击空白） */
+    fun isPointInWheelTouchArea(x: Float, y: Float): Boolean =
+        isShowing && slotIndexAt(x, y) >= 0
+
+    /**
+     * 在图标窗口上方添加透明滑动选择层，窗口只覆盖全部图标的外接矩形（加少量边距），
+     * 矩形外的触摸仍直接落到 Flyme 原生面板。层内：
+     * 划过不同图标时触发短震 + 放大回弹动画；停在图标上 300ms 或松手在图标上执行点击；
+     * 按在矩形内的空白处则按「点击空白」处理。
+     */
+    private fun addSlidePad(context: Context, wm: WindowManager, windowType: Int,
+                           screenW: Int, screenH: Int) {
+        runCatching {
+            if (renderedItems.isEmpty()) return
+            val density = context.resources.displayMetrics.density
+            val margin = padTouchRadius + 12f * density
+            var left = Float.MAX_VALUE
+            var top = Float.MAX_VALUE
+            var right = -Float.MAX_VALUE
+            var bottom = -Float.MAX_VALUE
+            for (item in renderedItems) {
+                left = minOf(left, item.center.x - margin)
+                top = minOf(top, item.center.y - margin)
+                right = maxOf(right, item.center.x + margin)
+                bottom = maxOf(bottom, item.center.y + margin)
+            }
+            val l = left.coerceAtLeast(0f).toInt()
+            val t = top.coerceAtLeast(0f).toInt()
+            val r = right.coerceAtMost(screenW.toFloat()).toInt()
+            val b = bottom.coerceAtMost(screenH.toFloat()).toInt()
+            val w = (r - l).coerceAtLeast(1)
+            val h = (b - t).coerceAtLeast(1)
+            padLeft = l
+            padTop = t
+            val pad = SlidePadView(context)
+            val lp = WindowManager.LayoutParams(
+                w, h, windowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = l
+                y = t
+            }
+            wm.addView(pad, lp)
+            padView = pad
+            EventHub.log("悬浮窗", "DEBUG",
+                "滑动选择层已启用（${w}x${h} @($l,$t)）：手指划过图标震动+动画，停在图标 ${HOVER_DWELL_MS}ms 或松手执行")
+        }.onFailure { EventHub.log("悬浮窗", "WARN", "添加滑动选择层失败：${it.message}") }
+    }
+
+    private fun handlePadTouch(ev: MotionEvent): Boolean {
+        if (!isShowing || padView == null) {
+            resetPadState()
+            return false
+        }
+        // 滑动层窗口坐标 -> 屏幕坐标
+        val sx = ev.x + padLeft
+        val sy = ev.y + padTop
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val idx = slotIndexAt(sx, sy)
+                if (idx < 0) {
+                    // 滑动层矩形内的空白：按点击空白处理（滑动层吞掉了这次触摸，需同步关闭原生面板）
+                    GestureCoordinator.onWheelBlankDown()
+                    return false
+                }
+                padActive = true
+                padSlideOccurred = false
+                padDownX = sx
+                padDownY = sy
+                setHover(idx)
+                scheduleLongPress(idx)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!padActive) return false
+                val idx = slotIndexAt(sx, sy)
+                val slop = HOVER_MOVE_SLOP_DP * App.appContext.resources.displayMetrics.density
+                if (!padSlideOccurred) {
+                    val mdx = sx - padDownX
+                    val mdy = sy - padDownY
+                    if (mdx * mdx + mdy * mdy > slop * slop) {
+                        padSlideOccurred = true
+                        cancelLongPress()
+                    }
+                }
+                if (idx != hoveredSlot) {
+                    padSlideOccurred = true
+                    cancelLongPress()
+                    setHover(idx)
+                    scheduleDwell(idx, sx, sy)
+                } else if (idx >= 0) {
+                    val dx = sx - dwellAnchorX
+                    val dy = sy - dwellAnchorY
+                    if (dx * dx + dy * dy > slop * slop) scheduleDwell(idx, sx, sy)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!padActive) return false
+                val idx = slotIndexAt(sx, sy)
+                cancelDwell()
+                cancelLongPress()
+                padActive = false
+                if (idx >= 0) {
+                    val item = renderedItems.getOrNull(idx)
+                    hoveredSlot = -1
+                    if (item != null) {
+                        EventHub.log("图标", "INFO",
+                            "松手在「${item.action.label}」-> 执行点击")
+                        triggerAction(item.action, item.center, App.appContext,
+                            playFeedback = true, source = if (padSlideOccurred) "滑动松手图标" else "悬浮窗点击")
+                    }
+                } else {
+                    setHover(-1)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                resetPadState()
+                return true
+            }
+        }
+        return padActive
+    }
+
+    private fun slotIndexAt(x: Float, y: Float): Int {
+        val r = padTouchRadius
+        if (r <= 0f) return -1
+        val maxDist2 = r * r
+        var best = -1
+        var bestDist2 = Float.MAX_VALUE
+        for (i in renderedItems.indices) {
+            val item = renderedItems[i]
+            val dx = item.center.x - x
+            val dy = item.center.y - y
+            val d2 = dx * dx + dy * dy
+            if (d2 <= maxDist2 && d2 < bestDist2) {
+                bestDist2 = d2
+                best = i
+            }
+        }
+        return best
+    }
+
+    private fun setHover(idx: Int) {
+        if (idx == hoveredSlot) return
+        val prev = hoveredSlot
+        hoveredSlot = idx
+        if (prev >= 0) resetIconView(prev)
+        if (idx < 0) return
+        val item = renderedItems.getOrNull(idx) ?: return
+        val v = iconViews.getOrNull(idx)
+        if (v != null) {
+            vibrateHover()
+            v.animate().cancel()
+            v.alpha = 1f
+            v.animate()
+                .scaleX(1.15f).scaleY(1.15f)
+                .setDuration(70L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    if (hoveredSlot == idx) {
+                        v.animate().scaleX(1.08f).scaleY(1.08f)
+                            .setDuration(80L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    }
+                }.start()
+        }
+        if (SettingsStore.get().iconRunLog) {
+            EventHub.log("图标", "DEBUG", "手指划过「${item.action.label}」-> 短震 + 放大动画")
+        }
+    }
+
+    private fun resetIconView(idx: Int) {
+        val v = iconViews.getOrNull(idx) ?: return
+        v.animate().cancel()
+        v.animate().alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(90L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun scheduleDwell(idx: Int, x: Float, y: Float) {
+        cancelDwell()
+        dwellAnchorX = x
+        dwellAnchorY = y
+        if (idx < 0) return
+        val runnable = Runnable {
+            dwellRunnable = null
+            if (!padActive || !isShowing || !padSlideOccurred || hoveredSlot != idx) return@Runnable
+            val item = renderedItems.getOrNull(idx) ?: return@Runnable
+            padActive = false
+            hoveredSlot = -1
+            EventHub.log("图标", "INFO",
+                "手指停在「${item.action.label}」${HOVER_DWELL_MS}ms -> 执行点击")
+            triggerAction(item.action, item.center, App.appContext,
+                playFeedback = true, source = "滑动停在图标")
+        }
+        dwellRunnable = runnable
+        mainHandler.postDelayed(runnable, HOVER_DWELL_MS)
+    }
+
+    private fun cancelDwell() {
+        dwellRunnable?.let { mainHandler.removeCallbacks(it) }
+        dwellRunnable = null
+    }
+
+    /** 直接按住图标（未滑动）时的长按动作：按下滑动层不会把长按传给原按钮窗口，这里补回 */
+    private fun scheduleLongPress(idx: Int) {
+        cancelLongPress()
+        val item = renderedItems.getOrNull(idx) ?: return
+        val action = item.action
+        if (action.longPressType == ActionType.NONE) return
+        val runnable = Runnable {
+            longPressRunnable = null
+            if (!padActive || !isShowing || padSlideOccurred || hoveredSlot != idx) return@Runnable
+            padActive = false
+            hoveredSlot = -1
+            EventHub.log("图标", "INFO", "按住「${action.label}」${LONG_PRESS_MS}ms -> 执行长按动作")
+            triggerAction(
+                QuickAction(action.label, action.icon, action.longPressType, action.longPressValue, true),
+                item.center, App.appContext, playFeedback = false, source = "长按"
+            )
+        }
+        longPressRunnable = runnable
+        mainHandler.postDelayed(runnable, LONG_PRESS_MS)
+    }
+
+    private fun cancelLongPress() {
+        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        longPressRunnable = null
+    }
+
+    private fun resetPadState() {
+        cancelDwell()
+        cancelLongPress()
+        padActive = false
+        padSlideOccurred = false
+        setHover(-1)
+    }
+
+    private class SlidePadView(context: Context) : View(context) {
+        init {
+            setBackgroundColor(Color.TRANSPARENT)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean = OverlayController.handlePadTouch(event)
+    }
+
+    private fun vibrateHover() {
+        runCatching {
+            val vibrator = vibratorOf(App.appContext) ?: return
+            if (!vibrator.hasVibrator()) return
+            vibrator.vibrate(VibrationEffect.createOneShot(10L, 110))
+        }.onFailure { /* 无马达或权限受限时静默忽略 */ }
+    }
+
+
     /**
      * 系统手势面板显示期间，Flyme 会拦截部分落在轮盘内环的触摸（logcat 中
      * interceptMotionBeforeQueueing result=[1]、mActionNotpassToUser=true），
@@ -443,6 +756,8 @@ object OverlayController {
         action: QuickAction, center: PointF, context: Context,
         playFeedback: Boolean = true, source: String = "悬浮窗点击"
     ) {
+        // 同一轮手势里可能同时收到触摸层、按钮窗口或日志兜底的回调，轮盘已收起时直接忽略
+        if (!isShowing) return
         if (SettingsStore.get().iconRunLog) {
             EventHub.log("图标", "INFO",
                 "点击「${action.label}」来源=$source 坐标(${center.x.roundToInt()},${center.y.roundToInt()}) " +
@@ -513,15 +828,18 @@ object OverlayController {
         }.onFailure { EventHub.log("悬浮窗", "DEBUG", "点击反馈动画失败：${it.message}") }
     }
 
+    private fun vibratorOf(context: Context): Vibrator? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+
     private fun vibrateTap(context: Context) {
         runCatching {
-            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            if (vibrator == null || !vibrator.hasVibrator()) return
+            val vibrator = vibratorOf(context) ?: return
+            if (!vibrator.hasVibrator()) return
             vibrator.vibrate(VibrationEffect.createOneShot(20L, 150))
         }.onFailure { /* 无马达或权限受限时静默忽略 */ }
     }

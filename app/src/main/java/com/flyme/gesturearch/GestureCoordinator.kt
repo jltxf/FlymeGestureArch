@@ -415,7 +415,27 @@ object GestureCoordinator {
             EventHub.log("手势", "DEBUG", "忽略空白触摸（未显示或空白监听未启用）")
             return
         }
-        if (raw.isNotBlank() && !raw.contains("ACTION_DOWN", ignoreCase = true)) return
+        val action = when {
+            raw.contains("ACTION_DOWN", ignoreCase = true) -> "DOWN"
+            raw.contains("ACTION_UP", ignoreCase = true) -> "UP"
+            else -> ""
+        }
+        val x = Regex("x=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val y = Regex("y=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        if (raw.isNotBlank() && action == "UP") {
+            // 松手兜底：抬起时落在图标上才执行；划过过程由透明滑动选择层实时处理震动与动画
+            if (x != null && y != null) {
+                val hit = OverlayController.hitTest(x, y)
+                if (hit != null) {
+                    EventHub.log("手势", "INFO",
+                        "松手在增强按钮「${hit.second.label}」（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 按日志坐标执行")
+                    OverlayController.triggerAction(hit.second, hit.first, App.appContext,
+                        source = "松手坐标命中")
+                }
+            }
+            return
+        }
+        if (raw.isNotBlank() && action != "DOWN") return
         if (OverlayController.buttonPressed ||
             System.currentTimeMillis() - OverlayController.lastButtonDownMs < 350
         ) {
@@ -423,20 +443,21 @@ object GestureCoordinator {
             return
         }
         if (raw.isNotBlank()) {
-            val x = Regex("x=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
-            val y = Regex("y=(-?[\\d.]+)").find(raw)?.groupValues?.getOrNull(1)?.toFloatOrNull()
             if (x != null && y != null) {
+                if (OverlayController.isPointInWheelTouchArea(x, y)) {
+                    EventHub.log("手势", "DEBUG",
+                        "手指按在轮盘图标热区（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 交给滑动选择，不关闭轮盘")
+                    return
+                }
                 val hit = OverlayController.hitTest(x, y)
                 if (hit != null) {
-                    EventHub.log("手势", "INFO",
-                        "系统拦截触摸命中增强按钮「${hit.second.label}」（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 按日志坐标执行")
-                    OverlayController.triggerAction(hit.second, hit.first, App.appContext,
-                        source = "系统拦截坐标命中")
+                    EventHub.log("手势", "DEBUG",
+                        "手指按在增强按钮「${hit.second.label}」-> 等待停靠/松手，不视为点击空白")
                     return
                 }
                 if (SettingsStore.get().iconRunLog) {
                     EventHub.log("图标", "INFO",
-                        "系统拦截触摸未命中轮盘图标（x=${x.roundToInt()}, y=${y.roundToInt()}）：" +
+                        "手指未命中轮盘图标（x=${x.roundToInt()}, y=${y.roundToInt()}）：" +
                             OverlayController.describeNearest(x, y))
                 }
             }
@@ -456,6 +477,28 @@ object GestureCoordinator {
             finishGesture("点击空白 -> 同步关闭增强按钮并关闭空白监听")
             suppressFor(800L)
         }.also { handler.postDelayed(it, 60L) }
+    }
+
+    /** 滑动选择层在图标外包矩形内的空白处按下：按「点击空白」语义收起，并主动关闭原生手势面板 */
+    fun onWheelBlankDown() {
+        if (!OverlayController.isShowing) return
+        val settings = SettingsStore.get()
+        if (!blankTouchArmed || !settings.closeOnBlankTouch) {
+            EventHub.log("手势", "DEBUG", "滑动层内空白触摸（空白监听未启用或仍在延迟期）-> 忽略")
+            return
+        }
+        cancelBlankClose()
+        blankTouchArmed = false
+        EventHub.log("手势", "DEBUG", "滑动层内空白触摸 -> 收起轮盘，并主动取消原生手势面板")
+        finishGesture("点击空白 -> 同步关闭增强按钮并关闭空白监听")
+        suppressFor(800L)
+        if (settings.closeSystemGestureOnAction) {
+            Thread {
+                val (w, h) = OverlayController.screenSize(App.appContext)
+                val msg = ShizukuBridge.closeFlymeGesture(settings.closeSystemGestureMethod, w, h)
+                EventHub.log("手势", "INFO", "空白触摸后取消Flyme系统手势：$msg")
+            }.apply { isDaemon = true }.start()
+        }
     }
 
     /** 点击 Flyme 原生快捷按钮（仅在无障碍回退通道开启时可能收到），兜底收起增强栏 */

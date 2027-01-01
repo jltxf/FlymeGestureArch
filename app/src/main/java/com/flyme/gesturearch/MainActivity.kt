@@ -579,6 +579,9 @@ class MainActivity : Activity() {
         base.addView(seekRow(this, "网格列数（GRID 模式）", s.gridColumns, 1, 8, " 列") {
             s.gridColumns = it; SettingsStore.save()
         })
+        base.addView(checkBox(this, "轮盘组滑动选择：手指划过图标震动+动画，停在图标上执行点击", s.slideSelectEnabled) {
+            s.slideSelectEnabled = it; SettingsStore.save()
+        })
         base.addView(checkBox(this, "点击空白时同步关闭增强按钮（对应 Profile 84）", s.closeOnBlankTouch) {
             s.closeOnBlankTouch = it; SettingsStore.save()
         })
