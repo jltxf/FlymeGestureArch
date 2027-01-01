@@ -27,6 +27,7 @@ object SettingsStore {
     private const val KEY_LOG_PRINT = "log_print_enabled_v1"
     private const val KEY_NEW_PLAN_B_MIGRATED = "new_plan_b_v12"
     private const val KEY_GEOMETRY_V13 = "geometry_v13"
+    private const val KEY_GEOMETRY_V14 = "geometry_v14"
     private val gson: Gson = GsonBuilder().serializeNulls().create()
     private lateinit var prefs: SharedPreferences
 
@@ -206,6 +207,26 @@ object SettingsStore {
             save(cached)
             ArcMemory.clear()
             EventHub.log("设置", "INFO", "几何记忆已重置：清除旧记忆/旧标定，首轮手势按系统图标重新实测")
+        }
+        // V14：采样可能把系统图标「入场动画中间帧」（半径约 0.50×短边，实测 690px vs 正确 847px）
+        // 当成实测几何写进记忆。按「仅初始化/横竖屏变化才重新采样」的规则，错误半径会被长期沿用，
+        // 导致轮盘组整体内缩、第 3 列容量为 0。升级后清空记忆并恢复标定，首轮手势重新实测。
+        if (!prefs.getBoolean(KEY_GEOMETRY_V14, false)) {
+            cached.arcRadiusRatio = 0.62f
+            cached.arcCenterXRatio = 0.0f
+            cached.arcCenterYRatio = 1.0f
+            cached.arcStartAngle = -81f
+            cached.arcEndAngle = -9f
+            cached.arcOffsetDp = 0f
+            cached.calibrated = false
+            cached.calibratedNodeCount = 0
+            prefs.edit().putBoolean(KEY_GEOMETRY_V14, true).apply()
+            save(cached)
+            ArcMemory.clear()
+            ArcLayout.liveGeometry = null
+            ArcLayout.liveGeometrySource = null
+            EventHub.log("设置", "INFO",
+                "几何记忆已重置（V14）：清除入场动画帧误采的小半径几何，首轮手势重新实测")
         }
     }
 

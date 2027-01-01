@@ -28,7 +28,7 @@ object GestureCoordinator {
      * 需要给第二次扫描留出时间：280ms 会让正常采样被截断而退回错误兜底几何，改为 650ms。
      * 采样成功会立即回调绘制，不会等满这个超时。
      */
-    private const val GEOMETRY_WAIT_TIMEOUT_MS = 650L
+    private const val GEOMETRY_WAIT_TIMEOUT_MS = 900L
     // 原生面板退出探测参数（#1）
     private const val PANEL_WATCH_INTERVAL_MS = 220L
     private const val PANEL_WATCH_MAX_MS = 15_000L
@@ -274,6 +274,13 @@ object GestureCoordinator {
         // 严格按「仅首次（初始化）或横竖屏/分辨率变化才重新采样」：
         // 方向未变且已有运行态/记忆几何时直接沿用，不再重新采样
         val rememberedGeo = ArcMemory.remembered(sw, sh)
+        // 运行态几何也做合理性校验：不合法的残留值一律丢弃，交给记忆几何或重新采样
+        val live = ArcLayout.liveGeometry
+        if (live != null && !ArcLayout.isReasonableGeometry(live, sw, sh)) {
+            ArcLayout.liveGeometry = null
+            ArcLayout.liveGeometrySource = null
+            EventHub.log("手势", "WARN", "运行态几何不合理，已丢弃并改由记忆几何/重新采样提供")
+        }
         val sample = needResample || (ArcLayout.liveGeometry == null && rememberedGeo == null)
         val planText = if (sample) "绘制前启动系统图标采样" else "沿用已记录的记忆/运行态几何（不重新采样）"
         EventHub.log("手势", "DEBUG", "新手势 ACTION_DOWN -> $planText，等待显示广播")

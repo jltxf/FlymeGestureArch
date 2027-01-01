@@ -60,6 +60,14 @@ object ArcCalibrator {
     /** 运行态几何就绪回调：新方案 B 在「绘制轮盘组之前」等待此回调 */
     @Volatile private var autoReadyCallback: ((ArcLayout.ArcGeometry) -> Unit)? = null
     @Volatile private var currentService: AccessibilityService? = null
+    /** 绘制前采样候选：用于排除系统图标入场动画中间帧（半径尚未展开到位） */
+    @Volatile private var candidateGeo: ArcLayout.ArcGeometry? = null
+    @Volatile private var candidateAtMs = 0L
+    @Volatile private var candidateGen = -1
+
+    /** 与默认标定半径偏差超过该比例时，必须连续两次扫描一致才采信 */
+    private const val STABLE_RADIUS_DEVIATION = 0.12f
+    private const val STABLE_MIN_INTERVAL_MS = 90L
 
     val isPending: Boolean get() = armed
     val statusText: String get() = lastStatus
@@ -185,6 +193,8 @@ object ArcCalibrator {
      */
     fun onGestureStarted(needResample: Boolean, onReady: (ArcLayout.ArcGeometry) -> Unit) {
         val gen = ++samplingRun
+        candidateGeo = null
+        candidateGen = -1
         panelShownAtMs = System.currentTimeMillis()
         if (!needResample) {
             val (sw, sh) = OverlayController.screenSize(App.appContext)
@@ -205,8 +215,10 @@ object ArcCalibrator {
             EventHub.log("校准", "WARN", "无障碍服务未连接，无法在绘制前采样系统图标几何")
             return
         }
+        // 绘制前采样从 120ms 起：避开系统图标入场动画（半径由小展开到最终值）的前几帧。
+        // 手动持续校准仍用原来的密集序列，便于用户唤出手势后立即读到节点。
         val delays = if (armed) longArrayOf(0L, 60L, 140L, 260L, 420L, 700L)
-                     else longArrayOf(0L, 50L, 120L, 220L, 340L, 500L)
+                     else longArrayOf(120L, 220L, 340L, 480L, 650L, 820L)
         for (delay in delays) {
             mainHandler.postDelayed({
                 if (gen != samplingRun || autoReadyCallback == null) return@postDelayed
@@ -219,6 +231,23 @@ object ArcCalibrator {
     fun cancelGestureSampling() {
         samplingRun++
         autoReadyCallback = null
+        candidateGeo = null
+        candidateGen = -1
+    }
+
+    /**
+     * 候选几何是否与上一帧稳定一致：动画中间帧的半径会逐帧变化，连续两帧（间隔 ≥90ms）
+     * 半径/圆心/角度都在容差内，才认为是面板展开完成后的真实系统弧。
+     */
+    private fun isStableCandidate(last: ArcLayout.ArcGeometry?,
+                                  cur: ArcLayout.ArcGeometry, base: Float, now: Long): Boolean {
+        if (last == null || now - candidateAtMs < STABLE_MIN_INTERVAL_MS) return false
+        val tol = base * 0.012f
+        return abs(last.radius - cur.radius) <= tol &&
+            abs(last.cx - cur.cx) <= tol &&
+            abs(last.cy - cur.cy) <= tol &&
+            abs(last.startAngle - cur.startAngle) <= 1.2f &&
+            abs(last.endAngle - cur.endAngle) <= 1.2f
     }
 
     /** 无障碍服务收到窗口事件时调用；仅手动校准期间补采，运行态绘制前采样由 onGestureStarted 排程 */
@@ -377,14 +406,34 @@ object ArcCalibrator {
         if (!manual) {
             // 窗口树扫描耗时较长，读到结果时本轮可能已被超时兜底/收起，必须丢弃过期结果
             if (gen != samplingRun) return
+            val base = ArcLayout.baseSize(screenW, screenH).toFloat()
+            val nominal = ArcLayout.defaultGeometry(settings, screenW, screenH).radius
+            val deviation = if (nominal > 0f) abs(geo.radius - nominal) / nominal else 0f
+            val now = System.currentTimeMillis()
+            val last = candidateGeo.takeIf { candidateGen == gen }
+            // 与标定半径明显不符：可能是入场动画中间帧，也可能是换机型后的新弧比例。
+            // 必须连续两次扫描得到一致几何才采信，否则只记候选继续等下一帧；
+            // 这是同一轮采样内部的多次扫描，不属于「每次手势重新采样」。
+            if (deviation > STABLE_RADIUS_DEVIATION && !isStableCandidate(last, geo, base, now)) {
+                candidateGeo = geo
+                candidateAtMs = now
+                candidateGen = gen
+                EventHub.log("校准", "WARN",
+                    "绘制前采样候选半径 ${geo.radius.roundToInt()}px 与标定 ${nominal.roundToInt()}px 偏差 " +
+                        "${(deviation * 100).roundToInt()}%，疑为入场动画中间帧，等待连续两次一致后再采纳")
+                return
+            }
+            val stabilityNote = if (deviation > STABLE_RADIUS_DEVIATION) "（连续两次一致，确认为新弧比例）" else ""
             // 新方案 B：绘制轮盘组之前完成采样并记录运行态几何，绘制后不再重绘
             ArcMemory.compareAndUpdate(geo, screenW, screenH)
             ArcLayout.liveGeometry = geo
             ArcLayout.liveGeometrySource = "绘制前采样实测"
+            candidateGeo = null
+            candidateGen = -1
             samplingRun++ // 停止本次手势后续排程采样，运行态几何锁定
             val cb = autoReadyCallback
             autoReadyCallback = null
-            EventHub.log("校准", "INFO", "绘制前采样完成：$detail；已记录运行态几何")
+            EventHub.log("校准", "INFO", "绘制前采样完成：$detail；已记录运行态几何$stabilityNote")
             if (cb != null) mainHandler.post { cb(geo) }
             return
         }

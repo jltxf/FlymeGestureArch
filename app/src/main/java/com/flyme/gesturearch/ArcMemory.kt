@@ -128,6 +128,8 @@ object ArcMemory {
     @Synchronized fun compareAndUpdate(
         measured: ArcLayout.ArcGeometry, screenW: Int, screenH: Int
     ): Boolean {
+        // 任何不合理几何（含入场动画帧的小半径弧）都不允许写入记忆被后续手势长期沿用
+        if (!ArcLayout.isReasonableGeometry(measured, screenW, screenH)) return false
         ensureLoaded()
         val landscape = ArcLayout.isLandscape(screenW, screenH)
         val k = key(landscape, screenW, screenH)
