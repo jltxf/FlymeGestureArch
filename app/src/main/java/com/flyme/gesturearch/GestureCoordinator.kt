@@ -456,6 +456,13 @@ object GestureCoordinator {
                         "手指按在轮盘图标热区（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 交给滑动选择，不关闭轮盘")
                     return
                 }
+                // 系统第 2 列原生图标：由 Flyme 原生面板自己执行命令，本应用不做空白关闭、
+                // 不发返回键取消原生面板、不设置抑制；轮盘随后由「面板退出探测」跟随收起。
+                if (OverlayController.isPointInSystemIconArea(x, y)) {
+                    EventHub.log("手势", "DEBUG",
+                        "手指按在系统手势原生图标（x=${x.roundToInt()}, y=${y.roundToInt()}）-> 交给原生面板执行命令，不视为点击空白")
+                    return
+                }
                 val hit = OverlayController.hitTest(x, y)
                 if (hit != null) {
                     EventHub.log("手势", "DEBUG",
@@ -486,26 +493,24 @@ object GestureCoordinator {
         }.also { handler.postDelayed(it, 60L) }
     }
 
-    /** 滑动选择层在图标外包矩形内的空白处按下：按「点击空白」语义收起，并主动关闭原生手势面板 */
+    /**
+     * 滑动热区小窗的边角空白处按下：只按「点击空白」语义收起本应用轮盘。
+     * 1.1.6/1.1.7 的大矩形滑动层会在此处主动 closeFlymeGesture 发返回键，导致用户点击
+     * 系统第 2 列原生图标时面板被取消、命令无法执行；热区已缩小到图标本身，这里不再取消原生面板。
+     * 「点击增强按钮后取消 Flyme 系统手势」仍只由 ActionExecutor 在真正执行动作时处理。
+     */
     fun onWheelBlankDown() {
         if (!OverlayController.isShowing) return
         val settings = SettingsStore.get()
         if (!blankTouchArmed || !settings.closeOnBlankTouch) {
-            EventHub.log("手势", "DEBUG", "滑动层内空白触摸（空白监听未启用或仍在延迟期）-> 忽略")
+            EventHub.log("手势", "DEBUG", "滑动热区内空白触摸（空白监听未启用或仍在延迟期）-> 忽略")
             return
         }
         cancelBlankClose()
         blankTouchArmed = false
-        EventHub.log("手势", "DEBUG", "滑动层内空白触摸 -> 收起轮盘，并主动取消原生手势面板")
+        EventHub.log("手势", "DEBUG", "滑动热区内空白触摸 -> 仅收起本应用轮盘，原生手势面板保持可点")
         finishGesture("点击空白 -> 同步关闭增强按钮并关闭空白监听")
         suppressFor(800L)
-        if (settings.closeSystemGestureOnAction) {
-            Thread {
-                val (w, h) = OverlayController.screenSize(App.appContext)
-                val msg = ShizukuBridge.closeFlymeGesture(settings.closeSystemGestureMethod, w, h)
-                EventHub.log("手势", "INFO", "空白触摸后取消Flyme系统手势：$msg")
-            }.apply { isDaemon = true }.start()
-        }
     }
 
     /** 点击 Flyme 原生快捷按钮（仅在无障碍回退通道开启时可能收到），兜底收起增强栏 */

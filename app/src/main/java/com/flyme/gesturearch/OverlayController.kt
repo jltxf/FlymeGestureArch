@@ -70,10 +70,12 @@ object OverlayController {
     @Volatile private var renderedItems: List<RenderItem> = emptyList()
     /** 与 renderedItems 一一对应的图标窗口根视图，用于滑动经过时的放大/回弹动画 */
     private var iconViews: List<View> = emptyList()
-    /** 覆盖图标的透明滑动选择层：接收按下/滑动/抬起，实时命中图标并触发震动与动画 */
-    private var padView: View? = null
-    private var padLeft = 0
-    private var padTop = 0
+    /**
+     * 滑动选择热区：每个辅助图标一个紧贴自身热区的小透明窗口。
+     * 绝不使用覆盖全部图标外接矩形的大窗口——那会把第 2 列系统原生图标一起盖住，
+     * 导致点击系统手势图标执行的命令被吞掉（2027-01-01 23:19 日志）。
+     */
+    private val padViews = mutableListOf<View>()
     private var padActive = false
     private var hoveredSlot = -1
     private var dwellRunnable: Runnable? = null
@@ -218,9 +220,9 @@ object OverlayController {
                 btn.scaleY = 1f
             }
         }
-        // 图标上方加一层透明滑动选择层：仅在图标热区可触摸，空白区域仍透传给系统面板
+        // 仅在「本应用图标热区」加小透明窗口，图标间隙与系统第 2 列原生图标区域完全透传
         if (settings.slideSelectEnabled) {
-            addSlidePad(hostContext, wm, windowType, screenW, screenH)
+            addSlidePads(hostContext, wm, windowType, screenW, screenH)
         }
         val channel = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             "悬浮窗权限" else "无障碍悬浮窗"
@@ -307,11 +309,7 @@ object OverlayController {
         padSlideOccurred = false
         hoveredSlot = -1
         iconViews = emptyList()
-        padView?.let { pv ->
-            padView = null
-            val padWm = lastWm ?: (pv.context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
-            runCatching { padWm?.removeViewImmediate(pv) }
-        }
+        removeSlidePads()
         if (overlays.isEmpty()) return
         val current = overlays.toList()
         overlays.clear()
@@ -448,67 +446,108 @@ object OverlayController {
         isShowing && slotIndexAt(x, y) >= 0
 
     /**
-     * 在图标窗口上方添加透明滑动选择层，窗口只覆盖全部图标的外接矩形（加少量边距），
-     * 矩形外的触摸仍直接落到 Flyme 原生面板。层内：
-     * 划过不同图标时触发短震 + 放大回弹动画；停在图标上 300ms 或松手在图标上执行点击；
-     * 按在矩形内的空白处则按「点击空白」处理。
+     * 手指坐标是否落在「系统手势面板第 2 列」原生图标热区内。
+     * 命中时点击空白规则必须让路：原生面板要自己执行该图标的命令，本应用不得收起轮盘、
+     * 不得发返回键取消原生面板，也不得设置抑制窗口影响下一次手势。
+     * 只用当前几何推算中心点（只读），不采样、不写记忆、不重绘。
      */
-    private fun addSlidePad(context: Context, wm: WindowManager, windowType: Int,
-                           screenW: Int, screenH: Int) {
+    fun isPointInSystemIconArea(x: Float, y: Float): Boolean {
+        if (!isShowing) return false
+        val side = lastSide ?: return false
+        val (sw, sh) = screenSize(App.appContext)
+        val density = App.appContext.resources.displayMetrics.density
+        val radius = ICON_DIAMETER_DP * density / 2f + 6f * density
+        return ArcLayout.systemIconCenters(SettingsStore.get(), side, sw, sh, density)
+            .any { (it.x - x) * (it.x - x) + (it.y - y) * (it.y - y) <= radius * radius }
+    }
+
+    /**
+     * 为每个辅助图标添加一个「紧贴自身热区」的小透明窗口，图标间隙与系统第 2 列原生图标
+     * 区域完全不在本应用窗口范围内，触摸可直接落到 Flyme 原生面板执行图标命令。
+     *
+     * 小窗口同样能支持跨图标滑动：Android 把一次按下之后的 MOVE/UP 都发给 DOWN 命中的那个窗口，
+     * 即使手指移出窗口边界，MotionEvent 坐标仍可超出窗口范围；这里统一换算为屏幕坐标后再命中其他图标。
+     *
+     * 每个窗口的半径还会按「与最近原生图标中心的距离」收缩，确保连窗口四角都不压住原生图标热区。
+     */
+    private fun addSlidePads(context: Context, wm: WindowManager, windowType: Int,
+                            screenW: Int, screenH: Int) {
+        removeSlidePads()
         runCatching {
             if (renderedItems.isEmpty()) return
             val density = context.resources.displayMetrics.density
-            val margin = padTouchRadius + 12f * density
-            var left = Float.MAX_VALUE
-            var top = Float.MAX_VALUE
-            var right = -Float.MAX_VALUE
-            var bottom = -Float.MAX_VALUE
+            val settings = SettingsStore.get()
+            val side = lastSide ?: GestureSide.RIGHT
+            // 系统第 2 列原生图标中心（只读几何推算，不采样、不写记忆）
+            val systemIcons = ArcLayout.systemIconCenters(settings, side, screenW, screenH, density)
+            // 原生图标可点热区半径：与辅助图标命中半径同量级
+            val systemIconRadius = ICON_DIAMETER_DP * density / 2f + 6f * density
+            val iconRadius = ICON_DIAMETER_DP * density / 2f
+            val added = ArrayList<View>()
+            var minClearance = Float.MAX_VALUE
             for (item in renderedItems) {
-                left = minOf(left, item.center.x - margin)
-                top = minOf(top, item.center.y - margin)
-                right = maxOf(right, item.center.x + margin)
-                bottom = maxOf(bottom, item.center.y + margin)
+                val nearest = systemIcons.minByOrNull {
+                    (it.x - item.center.x) * (it.x - item.center.x) + (it.y - item.center.y) * (it.y - item.center.y)
+                }
+                val dist = nearest?.let {
+                    sqrt((it.x - item.center.x) * (it.x - item.center.x) +
+                        (it.y - item.center.y) * (it.y - item.center.y))
+                } ?: Float.MAX_VALUE
+                minClearance = minOf(minClearance, dist)
+                // 半边长上限：正方形窗口四角比半边长远 √2 倍，按角距收缩，
+                // 保证与原生图标热区之间始终留 4dp；下限为本应用图标半径，保证自身可点
+                val maxHalf = if (dist == Float.MAX_VALUE) padTouchRadius
+                    else (dist - systemIconRadius - 4f * density) / 1.4142f
+                val half = padTouchRadius.coerceAtMost(maxHalf).coerceAtLeast(iconRadius)
+                val size = (half * 2f).roundToInt().coerceAtLeast(1)
+                val l = (item.center.x - half).roundToInt()
+                    .coerceIn(0, (screenW - size).coerceAtLeast(0))
+                val t = (item.center.y - half).roundToInt()
+                    .coerceIn(0, (screenH - size).coerceAtLeast(0))
+                val pad = SlidePadView(context, l, t)
+                val lp = WindowManager.LayoutParams(
+                    size, size, windowType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = l
+                    y = t
+                }
+                if (runCatching { wm.addView(pad, lp) }.isSuccess) added.add(pad)
             }
-            val l = left.coerceAtLeast(0f).toInt()
-            val t = top.coerceAtLeast(0f).toInt()
-            val r = right.coerceAtMost(screenW.toFloat()).toInt()
-            val b = bottom.coerceAtMost(screenH.toFloat()).toInt()
-            val w = (r - l).coerceAtLeast(1)
-            val h = (b - t).coerceAtLeast(1)
-            padLeft = l
-            padTop = t
-            val pad = SlidePadView(context)
-            val lp = WindowManager.LayoutParams(
-                w, h, windowType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = l
-                y = t
-            }
-            wm.addView(pad, lp)
-            padView = pad
+            padViews.addAll(added)
             EventHub.log("悬浮窗", "DEBUG",
-                "滑动选择层已启用（${w}x${h} @($l,$t)）：手指划过图标震动+动画，停在图标 ${HOVER_DWELL_MS}ms 或松手执行")
-        }.onFailure { EventHub.log("悬浮窗", "WARN", "添加滑动选择层失败：${it.message}") }
+                "滑动选择热区已启用（${added.size} 个图标小窗，避开系统第 2 列 ${systemIcons.size} 个原生图标，最近中心距 ${minClearance.roundToInt()}px）：" +
+                    "手指划过图标震动+动画，停在图标 ${HOVER_DWELL_MS}ms 或松手执行")
+        }.onFailure { EventHub.log("悬浮窗", "WARN", "添加滑动选择热区失败：${it.message}") }
     }
 
-    private fun handlePadTouch(ev: MotionEvent): Boolean {
-        if (!isShowing || padView == null) {
+    private fun removeSlidePads() {
+        if (padViews.isEmpty()) return
+        val current = padViews.toList()
+        padViews.clear()
+        for (pv in current) {
+            val padWm = lastWm ?: (pv.context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+            runCatching { padWm?.removeViewImmediate(pv) }
+        }
+    }
+
+    private fun handlePadTouch(ev: MotionEvent, originLeft: Int, originTop: Int): Boolean {
+        if (!isShowing || padViews.isEmpty()) {
             resetPadState()
             return false
         }
-        // 滑动层窗口坐标 -> 屏幕坐标
-        val sx = ev.x + padLeft
-        val sy = ev.y + padTop
+        // 小窗口坐标 -> 屏幕坐标（手指移出窗口后 ev.x/ev.y 可为负或大于窗口尺寸，仍有效）
+        val sx = ev.x + originLeft
+        val sy = ev.y + originTop
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val idx = slotIndexAt(sx, sy)
                 if (idx < 0) {
-                    // 滑动层矩形内的空白：按点击空白处理（滑动层吞掉了这次触摸，需同步关闭原生面板）
+                    // 小窗四角的空白：按点击空白收起本应用轮盘，但绝不取消原生手势面板
                     GestureCoordinator.onWheelBlankDown()
                     return false
                 }
@@ -689,13 +728,18 @@ object OverlayController {
         setHover(-1)
     }
 
-    private class SlidePadView(context: Context) : View(context) {
+    private class SlidePadView(
+        context: Context,
+        private val originLeft: Int,
+        private val originTop: Int
+    ) : View(context) {
         init {
             setBackgroundColor(Color.TRANSPARENT)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
-        override fun onTouchEvent(event: MotionEvent): Boolean = OverlayController.handlePadTouch(event)
+        override fun onTouchEvent(event: MotionEvent): Boolean =
+            OverlayController.handlePadTouch(event, originLeft, originTop)
     }
 
     private fun vibrateHover() {

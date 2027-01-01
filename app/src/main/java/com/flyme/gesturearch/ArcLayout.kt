@@ -283,6 +283,33 @@ object ArcLayout {
     }
 
     /**
+     * 系统手势面板第 2 列 N 个图标的推算中心（与轮盘布局共用同一份几何与 nativeRadius）。
+     * 只读用途：判断一次触摸是否落在「原生图标」上，避免辅助窗口/空白规则挡住原生图标的命令执行。
+     * 绝不写 liveGeometry / ArcMemory，也不触发重绘，遵守新方案 B 的职责边界。
+     */
+    fun systemIconCenters(
+        settings: AppSettings, side: GestureSide, screenW: Int, screenH: Int, density: Float
+    ): List<PointF> {
+        val plan = buildRingPlan(settings, screenW, screenH, density)
+        val geo = plan.geo
+        val native = nativeRadius(settings, geo.radius, density)
+        val n = systemIconCount(settings)
+        val step = (geo.endAngle - geo.startAngle) / (n - 1)
+        val half = ICON_DIAMETER_DP * density / 2f
+        val margin = 2f * density
+        return (0 until n).map { k ->
+            val rad = Math.toRadians((geo.startAngle + k * step).toDouble())
+            var x = geo.cx + native * cos(rad).toFloat()
+            val y = geo.cy + native * sin(rad).toFloat()
+            if (side == GestureSide.RIGHT) x = screenW - x
+            PointF(
+                x.coerceIn(half + margin, screenW - half - margin),
+                y.coerceIn(half + margin, screenH - half - margin)
+            )
+        }
+    }
+
+    /**
      * 各列实际可绘制槽位数：第 1 项 = 第 3 列（固定 3 个），
      * 后续各项 = 第 1 列及其向外扩展的各环容量（首环 N 个、之后按屏幕安全区递增，以系统中间图标射线为轴对称）。
      */
